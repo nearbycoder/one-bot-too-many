@@ -1,0 +1,561 @@
+/// From simulation state to GPU instances. One pass sorts everything visible
+/// into mesh and detail buckets, one pass writes it. Eight words per instance.
+namespace otm
+
+pub const SLOTS: u64 = 400
+pub const PER: u64 = 48
+pub const SEEN: u64 = 150000
+
+@repr(C)
+pub struct View {
+    plane: [f32; 24]
+    eye_x: f32
+    eye_y: f32
+    eye_z: f32
+    near_lod: f32
+    mid_lod: f32
+    reach: f32
+    time: f32
+    hero_on: u32
+    n: u32
+    draws: u32
+    bots_seen: u32
+    tris: u32
+    ghost: u32
+    ghost_kind: u32
+    ghost_x: f32
+    ghost_z: f32
+    ghost_rot: f32
+    ghost_ok: u32
+    picked: u32
+    night: f32
+    tint: [u32; 24]
+    form: [u32; 24]
+    count: [u32; 528]
+    start: [u32; 528]
+    draw: [u32; 1584]
+    key: [u16; 150000]
+    ref: [u32; 150000]
+    turn: [f32; 64]
+    dt: f32
+}
+
+@repr(C)
+pub struct Scatter {
+    fresh: u32
+    seed: u32
+    made: u32
+    pad: u32
+    cx: [i32; 800]
+    cz: [i32; 800]
+    cn: [u32; 800]
+    kind: [u8; 38400]
+    x: [f32; 38400]
+    y: [f32; 38400]
+    z: [f32; 38400]
+    s: [f32; 38400]
+    yaw: [f32; 38400]
+    tone: [u32; 38400]
+}
+
+pub fn begin_scatter(mut k: Scatter) {
+    for i in 0..800u64 {
+        k.cx[i] = 1000000
+        k.cn[i] = 0
+    }
+    k.fresh = 0
+}
+
+priv fn put(mut k: Scatter, slot: u64, kind: u64, x: f32, y: f32, z: f32, s: f32, yaw: f32, tone: u32) {
+    let n = k.cn[slot].to_u64()
+    if n >= PER { return }
+    let i = slot * PER + n
+    k.kind[i] = kind.to_u8()
+    k.x[i] = x
+    k.y[i] = y
+    k.z[i] = z
+    k.s[i] = s
+    k.yaw[i] = yaw
+    k.tone[i] = tone
+    k.cn[slot] += 1
+}
+
+priv fn grow_near(bio: u32, q: f32, w: f32) -> (u64, f32, u32) {
+    // prop, scale, tint
+    let v = 0.8 + w * 0.7
+    if bio == BIO_SCRAP {
+        if q < 0.10 { return (Q_JUNK_HULL, v, 0) }
+        if q < 0.26 { return (Q_JUNK_BEAM, v, 0) }
+        if q < 0.38 { return (Q_JUNK_COG, v, 0) }
+        if q < 0.43 { return (Q_JUNK_BOT, v, 0) }
+        if q < 0.66 { return (Q_ROCK_A, v * 0.7, 1) }
+        if q < 0.72 { return (Q_TREE_DEAD, v, 0) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_RUST {
+        if q < 0.10 { return (Q_JUNK_HULL, v * 1.3, 0) }
+        if q < 0.2 { return (Q_JUNK_BEAM, v * 1.4, 0) }
+        if q < 0.44 { return (Q_ROCK_A, v, 2) }
+        if q < 0.58 { return (Q_ROCK_B, v * 1.2, 2) }
+        if q < 0.66 { return (Q_TREE_DEAD, v * 1.2, 0) }
+        if q < 0.7 { return (Q_POLE, v, 0) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_CRYSTAL {
+        if q < 0.2 { return (Q_CRYSTAL_A, v * 1.3, 0) }
+        if q < 0.34 { return (Q_CRYSTAL_B, v * 1.6, 0) }
+        if q < 0.52 { return (Q_ROCK_B, v, 3) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_VERDANT {
+        if q < 0.32 { return (Q_TREE_ROUND, v * 1.5, 0) }
+        if q < 0.56 { return (Q_TREE_FERN, v * 1.3, 0) }
+        if q < 0.64 { return (Q_TREE_CAP, v * 1.4, 0) }
+        if q < 0.86 { return (Q_GRASS, v * 1.4, 0) }
+        if q < 0.93 { return (Q_FLOWER, v * 1.2, 0) }
+        return (Q_ROCK_A, v, 4)
+    }
+    if bio == BIO_FROZEN {
+        if q < 0.2 { return (Q_ICE_A, v * 1.5, 0) }
+        if q < 0.4 { return (Q_ROCK_B, v, 5) }
+        if q < 0.48 { return (Q_TREE_DEAD, v * 1.2, 5) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_MAGNET {
+        if q < 0.32 { return (Q_FLOATER, v * 1.3, 0) }
+        if q < 0.5 { return (Q_ROCK_TALL, v, 6) }
+        if q < 0.64 { return (Q_JUNK_COG, v * 1.6, 0) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_GRAVE {
+        if q < 0.16 { return (Q_JUNK_HULL, v * 2.2, 0) }
+        if q < 0.36 { return (Q_JUNK_BEAM, v * 2.6, 0) }
+        if q < 0.54 { return (Q_JUNK_COG, v * 2.6, 0) }
+        if q < 0.6 { return (Q_JUNK_BOT, v * 1.4, 0) }
+        if q < 0.7 { return (Q_DEBRIS, v * 1.4, 0) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_PEAKS {
+        if q < 0.4 { return (Q_ROCK_A, v * 1.7, 1) }
+        if q < 0.6 { return (Q_ROCK_TALL, v * 1.3, 1) }
+        if q < 0.7 { return (Q_TREE_DEAD, v, 0) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_OCEAN {
+        if q < 0.42 { return (Q_REED, v * 1.3, 0) }
+        if q < 0.56 { return (Q_TREE_FERN, v * 1.2, 0) }
+        if q < 0.7 { return (Q_ROCK_A, v, 3) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_METRO {
+        if q < 0.18 { return (Q_CRATES, v, 0) }
+        if q < 0.3 { return (Q_LAMP, 1.0, 0) }
+        if q < 0.36 { return (Q_OBELISK, v, 0) }
+        if q < 0.5 { return (Q_ROCK_A, v * 0.8, 1) }
+        return (99, 0.0, 0)
+    }
+    if bio == BIO_HOLLOW {
+        if q < 0.22 { return (Q_TREE_CAP, v * 2.2, 1) }
+        if q < 0.42 { return (Q_ROCK_TALL, v * 1.2, 1) }
+        if q < 0.56 { return (Q_CRYSTAL_A, v, 1) }
+        return (99, 0.0, 0)
+    }
+    if q < 0.36 { return (Q_SHARD, v * 1.7, 0) }
+    if q < 0.56 { return (Q_FLOATER, v * 1.6, 1) }
+    if q < 0.66 { return (Q_CRYSTAL_B, v * 1.3, 1) }
+    (99, 0.0, 0)
+}
+priv fn grow_far(bio: u32, q: f32, w: f32) -> (u64, f32) {
+    if bio == BIO_GRAVE {
+        if q < 0.3 { return (Q_RIB, 1.0 + w) }
+        if q < 0.6 { return (Q_WHEEL, 0.9 + w * 1.3) }
+    }
+    if bio == BIO_METRO {
+        if q < 0.55 { return (Q_TOWER_A, 0.8 + w * w * 1.7) }
+        if q < 0.95 { return (Q_TOWER_B, 0.8 + w * w * 1.9) }
+    }
+    if bio == BIO_BROKEN && q < 0.4 { return (Q_ARCH, 0.8 + w) }
+    if bio == BIO_CRYSTAL && q < 0.22 { return (Q_CRYSTAL_B, 5.0 + w * 9.0) }
+    if bio == BIO_FROZEN && q < 0.2 { return (Q_ICE_A, 5.0 + w * 7.0) }
+    if bio == BIO_MAGNET && q < 0.36 { return (Q_FLOATER, 5.0 + w * 8.0) }
+    if bio == BIO_VERDANT && q < 0.3 { return (Q_TREE_CAP, 5.0 + w * 4.0) }
+    if bio == BIO_RUST && q < 0.12 { return (Q_WHEEL, 0.5 + w * 0.5) }
+    if bio == BIO_RUST && q < 0.2 { return (Q_ARCH, 0.4 + w * 0.3) }
+    if bio == BIO_HOLLOW && q < 0.12 { return (Q_RIB, 0.7 + w * 0.6) }
+    (99, 0.0)
+}
+
+const TONES: [f32; 21] = [
+    1.0, 1.0, 1.0, 0.86, 0.72, 0.62, 0.92, 0.55, 0.40, 1.0, 0.82, 0.64, 0.8, 0.86, 0.7, 0.86, 0.95, 1.05, 0.62, 0.55, 0.72,
+]
+
+priv fn fill(mut k: Scatter, l: Land, slot: u64, cx: i32, cz: i32, layer: u32) {
+    k.cx[slot] = cx
+    k.cz[slot] = cz
+    k.cn[slot] = 0
+    k.made += 1
+    let size: f32 = if layer == 0 { 64.0 } else { 256.0 }
+    let tries: u32 = if layer == 0 { 40 } else { 26 }
+    let s = hash2(cx, cz, l.seed + layer * 31)
+    let x0 = cx.to_f32() * size
+    let z0 = cz.to_f32() * size
+    for i in 0..tries {
+        let x = x0 + roll(mut s) * size
+        let z = z0 + roll(mut s) * size
+        let q = roll(mut s)
+        let w = roll(mut s)
+        let yaw = roll(mut s) * TAU
+        let bio = biome(l, x, z)
+        let r = len2(x, z)
+        if layer == 1 {
+            if r < 430.0 { continue }
+            let (kind, sc) = grow_far(bio, q, w)
+            if kind > 90 { continue }
+            let y = height(l, x, z)
+            if y < WATER + 1.0 && bio != BIO_GRAVE { continue }
+            let clear = true
+            for e in 0..SITES { if len2(x - l.site_x[e], z - l.site_z[e]) < 60.0 { clear = false } }
+            // Street-aligned towers read as a city rather than debris.
+            let a = if bio == BIO_METRO { 0.0f32 } else { yaw }
+            let tx = if bio == BIO_METRO { (x / 60.0).floor() * 60.0 + 30.0 } else { x }
+            let tz = if bio == BIO_METRO { (z / 60.0).floor() * 60.0 + 30.0 } else { z }
+            if clear { put(mut k, slot, kind, tx, y - 1.0, tz, sc, a, 0xFFFFFFFF) }
+            continue
+        }
+        if r < 46.0 { continue }
+        let (kind, sc, tone) = grow_near(bio, q, w)
+        if kind > 90 { continue }
+        let y = ground(l, x, z)
+        let wet = kind == Q_REED
+        if wet && (y > WATER + 0.6 || y < WATER - 3.0) { continue }
+        if !wet && y < WATER + 0.4 { continue }
+        let up = (ground(l, x + 1.0, z) - y).abs() + (ground(l, x, z + 1.0) - y).abs()
+        if up > 1.3 && kind != Q_ROCK_A && kind != Q_ROCK_TALL { continue }
+        let t = tone.to_u64() * 3
+        put(mut k, slot, kind, x, y - 0.08 * sc, z, sc, yaw, pack(TONES[t], TONES[t + 1], TONES[t + 2], roll(mut s)))
+    }
+}
+
+/// Generate a few missing chunks around the eye. Returns how many remain.
+pub fn stream_props(mut k: Scatter, l: Land, x: f32, z: f32, budget: u32) -> u32 {
+    if k.seed != l.seed {
+        begin_scatter(mut k)
+        k.seed = l.seed
+    }
+    let left = budget
+    let missing: u32 = 0
+    for layer in 0..2u32 {
+        let size: f32 = if layer == 0 { 64.0 } else { 256.0 }
+        let ox = (x / size).floor().to_i32()
+        let oz = (z / size).floor().to_i32()
+        for ring in 0..10i32 {
+            for j in 0 - ring..ring + 1 {
+                for i in 0 - ring..ring + 1 {
+                    if i.abs() != ring && j.abs() != ring { continue }
+                    let cx = ox + i
+                    let cz = oz + j
+                    let slot = layer.to_u64() * SLOTS + ((cz + 4000) % 20 * 20 + (cx + 4000) % 20).to_u32().to_u64()
+                    if k.cx[slot] == cx && k.cz[slot] == cz { continue }
+                    if left == 0 {
+                        missing += 1
+                        continue
+                    }
+                    left -= 1
+                    fill(mut k, l, slot, cx, cz, layer)
+                }
+            }
+        }
+    }
+    missing
+}
+
+priv fn seen(v: View, x: f32, y: f32, z: f32, r: f32) -> bool {
+    for i in 0..5u64 {
+        if v.plane[i * 4] * x + v.plane[i * 4 + 1] * y + v.plane[i * 4 + 2] * z + v.plane[i * 4 + 3] < 0.0 - r { return false }
+    }
+    true
+}
+
+@inline priv fn note(mut v: View, mesh: u64, lod: u64, ref: u32) {
+    let i = v.n.to_u64()
+    if i >= SEEN { return }
+    let k = mesh * 3 + lod
+    v.key[i] = k.to_u16()
+    v.ref[i] = ref
+    v.count[k] += 1
+    v.n += 1
+}
+@inline priv fn gap(v: View, x: f32, y: f32, z: f32) -> f32 {
+    let dx = x - v.eye_x
+    let dy = y - v.eye_y
+    let dz = z - v.eye_z
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+@inline priv fn six(x: f32) -> u32 { (limit(x * 0.5 + 0.5, 0.0, 1.0) * 63.0 + 0.5).to_u32() }
+
+const C_PROP: u32 = 0x10000000
+const C_BLD: u32 = 0x20000000
+const C_ODD: u32 = 0x30000000
+
+const BIG: [f32; 36] = [
+    8.0, 8.0, 8.0, 8.0, 8.0, 4.0, 4.0, 3.0, 2.0, 3.0, 4.0, 7.0, 7.0, 4.0, 6.0, 5.0, 1.5, 3.0, 4.0, 4.0,
+    5.0, 40.0, 34.0, 50.0, 60.0, 40.0, 3.0, 5.0, 6.0, 3.0, 14.0, 1.0, 9.0, 6.0, 7.0, 1.5,
+]
+
+/// Fill the instance stream. Layout per instance: x y z scale | yaw tint word phase.
+pub fn emit(mut v: View, s: Swarm, c: Colony, t: Town, l: Land, k: Scatter, h: Hero, mut out: [f32]) -> u32 {
+    v.n = 0
+    v.draws = 0
+    v.bots_seen = 0
+    for i in 0..528u64 { v.count[i] = 0 }
+    // Machines turn as fast as they work.
+    for i in 0..BLD_N { v.turn[i] += v.dt * (0.06 + 0.94 * (if BLD[i * BLD_STRIDE + 7] > 0.0 { c.run[i] } else { c.grid }).to_f32()) }
+    for i in 0..s.n.to_u64() {
+        let d = gap(v, s.x[i], s.y[i], s.z[i])
+        if d > v.reach { continue }
+        if !seen(v, s.x[i], s.y[i] + 0.7, s.z[i], 1.6) { continue }
+        let flying = s.state[i] == ST_FLY_OUT || s.state[i] == ST_FLY_BACK
+        let form = if flying { v.form[FORM_COURIER] } else { v.form[s.role[i].to_u64()] }
+        let lod: u64 = if d < v.near_lod { 0 } else if d < v.mid_lod { 1 } else { 2 }
+        note(mut v, M_FORM + form.to_u64(), lod, i.to_u32())
+        v.bots_seen += 1
+    }
+    let far = v.near_lod * 3.2
+    for i in 0..t.n.to_u64() {
+        let r = hi(t.h[i], hi(t.w[i], t.d[i]) * 1.4)
+        if !seen(v, t.x[i], t.y[i] + t.h[i] * 0.4, t.z[i], r) { continue }
+        let d = gap(v, t.x[i], t.y[i], t.z[i])
+        note(mut v, M_BLD + t.kind[i].to_u64(), if d < far { 0 } else if d < far * 3.4 { 1 } else { 2 }, C_BLD + i.to_u32())
+    }
+    for q in 0..800u64 {
+        let n = k.cn[q].to_u64()
+        if n == 0 || k.cx[q] == 1000000 { continue }
+        let layer1 = q >= SLOTS
+        let size: f32 = if layer1 { 256.0 } else { 64.0 }
+        let mx = (k.cx[q].to_f32() + 0.5) * size
+        let mz = (k.cz[q].to_f32() + 0.5) * size
+        let dc = len2(mx - v.eye_x, mz - v.eye_z)
+        if dc > (if layer1 { 2500.0f32 } else { v.reach * 0.8 + 45.0 }) { continue }
+        if !seen(v, mx, k.y[q * PER], mz, size * 0.9 + 30.0) { continue }
+        for i in q * PER..q * PER + n {
+            let kind = k.kind[i].to_u64()
+            let r = BIG[kind] * k.s[i]
+            let d = gap(v, k.x[i], k.y[i], k.z[i])
+            // Small things vanish before they become noise.
+            if d > r * 95.0 + 40.0 || !seen(v, k.x[i], k.y[i] + r * 0.5, k.z[i], r) { continue }
+            if at_home(k.x[i], k.z[i]) {
+                let g = cell_index(k.x[i], k.z[i]).to_u64()
+                if t.occ[g] > 0 || t.road[g] > 0 { continue }
+            }
+            note(mut v, M_PROP + kind, if d < r * 9.0 + 12.0 { 0 } else if d < r * 26.0 + 30.0 { 1 } else { 2 }, C_PROP + i.to_u32())
+        }
+    }
+    odds(mut v, t, l, c, h)
+
+    // Never ask the card for more than the buffer holds.
+    let room = (out.len() / 8).to_u32()
+    let at: u32 = 0
+    for m in 0..528u64 {
+        v.start[m] = at
+        if at + v.count[m] > room { v.count[m] = room - at }
+        if v.count[m] > 0 {
+            let d = v.draws.to_u64() * 3
+            v.draw[d] = m.to_u32()
+            v.draw[d + 1] = at
+            v.draw[d + 2] = v.count[m]
+            v.draws += 1
+        }
+        at += v.count[m]
+    }
+    for i in 0..v.n.to_u64() {
+        let m = v.key[i].to_u64()
+        let o = v.start[m].to_u64() * 8
+        v.start[m] += 1
+        if o + 8 > out.len() { continue }
+        let q = v.ref[i]
+        if q < C_PROP { write_bot(v, s, c, q.to_u64(), mut out, o) }
+        else if q < C_BLD {
+            let p = (q - C_PROP).to_u64()
+            let g = k.kind[p].to_u64()
+            // Terraforming wakes the dead wood.
+            out[o] = k.x[p]
+            out[o + 1] = k.y[p]
+            out[o + 2] = k.z[p]
+            out[o + 3] = k.s[p]
+            out[o + 4] = k.yaw[p]
+            out[o + 5] = f32.from_bits(k.tone[p])
+            let sway: u32 = if g == Q_GRASS || g == Q_REED || g == Q_FLOWER { 200 } else if g == Q_TREE_FERN { 90 } else if g == Q_TREE_ROUND { 40 } else if g == Q_FLOATER { 1 } else { 0 }
+            out[o + 6] = f32.from_bits(0x80000000u32 | sway)
+            out[o + 7] = unit(hash1(p.to_u32())) * 6.0
+        } else if q < C_ODD {
+            let b = (q - C_BLD).to_u64()
+            out[o] = t.x[b]
+            out[o + 1] = t.y[b]
+            out[o + 2] = t.z[b]
+            out[o + 3] = 1.0
+            out[o + 4] = t.rot[b]
+            out[o + 5] = f32.from_bits(pack(1.0, 1.0, 1.0, 1.0))
+            let kind = t.kind[b].to_u64()
+            let busy = if BLD[kind * BLD_STRIDE + 7] > 0.0 { c.run[kind].to_f32() } else { c.grid.to_f32() }
+            let flash = 1.0 - ease(0.0, 1.4, t.age[b])
+            out[o + 6] = f32.from_bits(0x40000000u32 | (t.prog[b] * 255.0).to_u32() | (((0.08 + busy * 0.92) * 255.0).to_u32() << 8) | ((if t.prog[b] >= 1.0 { flash } else { 0.0f32 } * 63.0).to_u32() << 16) | ((if v.picked == b.to_u32() + 1 { 1u32 } else { 0u32 }) << 22))
+            out[o + 7] = v.turn[kind] + unit(hash1(b.to_u32() + 9)) * 40.0
+        } else { write_odd(v, t, l, c, h, q - C_ODD, mut out, o) }
+    }
+    if v.n > room { room } else { v.n }
+}
+
+priv fn write_bot(v: View, s: Swarm, c: Colony, i: u64, mut out: [f32], o: u64) {
+    let st = s.state[i]
+    let speed = len2(s.vx[i], s.vz[i])
+    let fly = st == ST_FLY_OUT || st == ST_FLY_BACK
+    let a: u32 = if fly { 4 } else if st == ST_WORK { 2 } else if st == ST_NEW { 5 } else if speed > 0.4 { 1 } else { 0 }
+    let size = 0.94 + (hash1(i.to_u32() + 3) & 255).to_f32() * 0.0006
+    let g = s.grow[i].to_f32() / 255.0
+    let pop = if g < 1.0 { g * (1.0 + (1.0 - g) * 0.7) } else { 1.0f32 }
+    out[o] = s.x[i]
+    out[o + 1] = s.y[i]
+    out[o + 2] = s.z[i]
+    out[o + 3] = size * pop
+    out[o + 4] = s.face[i]
+    let tint = v.tint[s.role[i].to_u64()] & 0xFFFFFF
+    out[o + 5] = f32.from_bits(tint | ((c.mark.to_u32() * 30 + 15) << 24))
+    let lean = lo(0.5, speed * 0.02)
+    out[o + 6] = f32.from_bits(a | (s.cargo[i].to_u32() << 4) | (six(lean) << 9) | (six(0.0) << 15) | (16u32 << 21) | ((i.to_u32() & 15) << 26))
+    out[o + 7] = s.phase[i]
+}
+
+/// Heaps, lamps, sites, loot, megastructures, the hero and the build ghost.
+priv fn odds(mut v: View, t: Town, l: Land, c: Colony, h: Hero) {
+    for i in 0..DEPOSITS {
+        let d = gap(v, l.dep_x[i], 0.0, l.dep_z[i])
+        if d > 900.0 || !seen(v, l.dep_x[i], ground(l, l.dep_x[i], l.dep_z[i]) + 2.0, l.dep_z[i], 9.0) { continue }
+        let kind = if l.dep_res[i] == R_SCRAP.to_u32() { Q_HEAP_SCRAP } else { Q_HEAP_SCRAP + l.dep_res[i].to_u64() }
+        note(mut v, M_PROP + kind, if d < 70.0 { 0 } else if d < 200.0 { 1 } else { 2 }, C_ODD + i.to_u32())
+    }
+    for i in 0..SITES {
+        let d = gap(v, l.site_x[i], l.site_y[i], l.site_z[i])
+        if d > 1800.0 || !seen(v, l.site_x[i], l.site_y[i] + 6.0, l.site_z[i], 16.0) { continue }
+        note(mut v, M_PROP + Q_BEACON, if d < 80.0 { 0 } else if d < 300.0 { 1 } else { 2 }, C_ODD + 100 + i.to_u32())
+    }
+    for i in 0..LOOT {
+        if h.loot_t[i] > 0.0 { continue }
+        let d = gap(v, h.loot_x[i], h.loot_y[i], h.loot_z[i])
+        if d > 110.0 || !seen(v, h.loot_x[i], h.loot_y[i], h.loot_z[i], 1.0) { continue }
+        note(mut v, M_PROP + Q_LOOT, if d < 26.0 { 0 } else { 1 }, C_ODD + 200 + i.to_u32())
+    }
+    // Lamps at paved crossings.
+    for bz in 0..14u32 {
+        for bx in 0..14u32 {
+            let gx = bx * 11 + 9
+            let gz = bz * 11 + 9
+            if gx > 158 || gz > 158 || t.road[(gz * 160 + gx).to_u64()] == 0 { continue }
+            let x = cell_mid(gx) - 2.6
+            let z = cell_mid(gz) - 2.6
+            let d = gap(v, x, 0.0, z)
+            if d > 520.0 || !seen(v, x, 4.0, z, 6.0) { continue }
+            note(mut v, M_PROP + Q_LAMP, if d < 60.0 { 0 } else if d < 190.0 { 1 } else { 2 }, C_ODD + 600 + bz * 14 + bx)
+        }
+    }
+    for i in 0..MEGA_N {
+        if c.mega_stage[i] <= 0.0 && c.mega_on[i] <= 0.0 { continue }
+        note(mut v, M_MEGA + i, 0, C_ODD + 900 + i.to_u32())
+    }
+    if v.hero_on > 0 { note(mut v, M_FORM + v.form[FORM_HERO].to_u64(), 0, C_ODD + 1000) }
+    if v.ghost > 0 { note(mut v, M_BLD + v.ghost_kind.to_u64(), 0, C_ODD + 1001) }
+}
+
+priv fn write_odd(v: View, t: Town, l: Land, c: Colony, h: Hero, id: u32, mut out: [f32], o: u64) {
+    let _t = t.n
+    let white = f32.from_bits(0xFFFFFFFF)
+    out[o + 3] = 1.0
+    out[o + 4] = 0.0
+    out[o + 5] = white
+    out[o + 6] = f32.from_bits(0x80000000)
+    out[o + 7] = 0.0
+    if id < 100 {
+        let i = id.to_u64()
+        out[o] = l.dep_x[i]
+        out[o + 1] = ground(l, l.dep_x[i], l.dep_z[i]) - 0.3
+        out[o + 2] = l.dep_z[i]
+        out[o + 4] = i.to_f32() * 1.7
+        return
+    }
+    if id < 200 {
+        let i = (id - 100).to_u64()
+        out[o] = l.site_x[i]
+        out[o + 1] = l.site_y[i]
+        out[o + 2] = l.site_z[i]
+        out[o + 5] = f32.from_bits(if c.site[i] >= 2.0 { 0xFFB0F03C } else if c.site[i] >= 1.0 { 0xFF3CB4FF } else { 0xFF707070 })
+        return
+    }
+    if id < 600 {
+        let i = (id - 200).to_u64()
+        out[o] = h.loot_x[i]
+        out[o + 1] = h.loot_y[i] + 0.1 + 0.05 * (v.time * 2.4 + i.to_f32()).sin()
+        out[o + 2] = h.loot_z[i]
+        out[o + 3] = 0.8 + (i % 5).to_f32() * 0.09
+        out[o + 4] = i.to_f32() * 2.1 + v.time * 0.5
+        return
+    }
+    if id < 900 {
+        let bx = (id - 600) % 14
+        let bz = (id - 600) / 14
+        out[o] = cell_mid(bx * 11 + 9) - 2.6
+        out[o + 2] = cell_mid(bz * 11 + 9) - 2.6
+        out[o + 1] = ground(l, out[o], out[o + 2])
+        out[o + 4] = (bx + bz).to_f32() * 1.5708
+        return
+    }
+    if id < 1000 {
+        let i = (id - 900).to_u64()
+        let (x, z) = mega_spot(i)
+        out[o] = x
+        out[o + 1] = height(l, x, z)
+        out[o + 2] = z
+        out[o + 4] = i.to_f32()
+        let stages = MEGA[i * MEGA_STRIDE + 1]
+        let part = (c.mega_stage[i] + (if c.mega_on[i] > 0.0 { c.mega_work[i].share(mega_goal(c, i)) } else { 0.0 })) / stages
+        out[o + 6] = f32.from_bits(0x40000000u32 | (limit(part.to_f32(), 0.02, 1.0) * 255.0).to_u32() | (255u32 << 8))
+        out[o + 7] = v.time
+        return
+    }
+    if id == 1001 {
+        out[o] = v.ghost_x
+        out[o + 1] = ground(l, v.ghost_x, v.ghost_z)
+        out[o + 2] = v.ghost_z
+        out[o + 4] = v.ghost_rot
+        out[o + 5] = f32.from_bits(if v.ghost_ok > 0 { 0xFFA0FF70 } else { 0xFF4050FF })
+        out[o + 6] = f32.from_bits(0x40000000u32 | 255u32 | (1u32 << 23))
+        return
+    }
+    out[o] = h.x
+    out[o + 1] = h.y
+    out[o + 2] = h.z
+    out[o + 4] = h.face
+    out[o + 5] = f32.from_bits((v.tint[FORM_HERO] & 0xFFFFFF) | ((c.mark.to_u32() * 30 + 15) << 24))
+    let a: u32 = if h.mode == H_FLY || h.mode == H_HOOK { 4 } else if h.mode == H_AIR { 3 } else if h.mode == H_CLIMB || h.swing > 0.0 { 2 } else if h.speed > 0.5 { 1 } else { 0 }
+    let bulge = limit((h.squash - 0.5) / 1.0 * 31.0, 0.0, 31.0).to_u32()
+    out[o + 6] = f32.from_bits(a | (six(h.pitch) << 9) | (six(h.roll) << 15) | (bulge << 21))
+    out[o + 7] = h.phase
+}
+
+/// The robot nearest a ray, for selecting and possessing. NOWHERE if none.
+pub fn pick_bot(s: Swarm, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32) -> u32 {
+    let best = NOWHERE
+    let score: f32 = 1.0
+    for i in 0..s.n.to_u64() {
+        let dx = s.x[i] - x
+        let dy = s.y[i] + 0.7 - y
+        let dz = s.z[i] - z
+        let along = dx * ax + dy * ay + dz * az
+        if along < 0.5 || along > reach { continue }
+        let off = (dx * dx + dy * dy + dz * dz - along * along)
+        let q = hi(0.0, off).sqrt() / (0.7 + along * 0.014) + along * 0.0004
+        if q < score {
+            score = q
+            best = i.to_u32()
+        }
+    }
+    best
+}

@@ -1,0 +1,541 @@
+/// Every robot you can see. Structure-of-arrays state, shared flow fields and
+/// a crowd density grid instead of pairwise collision. A robot is a job, a
+/// place to be, and a timer.
+namespace otm
+
+pub const BOTS: u64 = 131072
+
+pub const ST_IDLE: u8 = 0
+pub const ST_OUT: u8 = 1
+pub const ST_WORK: u8 = 2
+pub const ST_BACK: u8 = 3
+pub const ST_DROP: u8 = 4
+pub const ST_FLY_OUT: u8 = 5
+pub const ST_FLY_BACK: u8 = 6
+pub const ST_NEW: u8 = 7
+pub const ST_LED: u8 = 8
+
+@repr(C)
+pub struct Swarm {
+    n: u32
+    limit: u32
+    clock: u32
+    rng: u32
+    gift: u32
+    gift_x: f32
+    gift_z: f32
+    lost: u32
+    detail: f32
+    trips: f64
+    want: [u32; 12]
+    have: [u32; 12]
+    x: [f32; 131072]
+    y: [f32; 131072]
+    z: [f32; 131072]
+    vx: [f32; 131072]
+    vz: [f32; 131072]
+    face: [f32; 131072]
+    phase: [f32; 131072]
+    timer: [f32; 131072]
+    span: [f32; 131072]
+    tx: [f32; 131072]
+    tz: [f32; 131072]
+    goal: [u32; 131072]
+    after: [u32; 131072]
+    done: [u32; 131072]
+    state: [u8; 131072]
+    role: [u8; 131072]
+    cargo: [u8; 131072]
+    grow: [u8; 131072]
+    crowd: [u8; 102400]
+}
+
+pub fn begin_swarm(mut s: Swarm, seed: u32) {
+    s.n = 0
+    s.clock = 0
+    s.rng = seed
+    s.gift = 0
+    s.trips = 0.0
+    if s.limit == 0 { s.limit = 20000 }
+    if s.detail <= 0.0 { s.detail = 140.0 }
+    for j in 0..12u64 {
+        s.want[j] = 0
+        s.have[j] = 0
+    }
+}
+
+priv fn aim(mut s: Swarm, i: u64, x: f32, z: f32, stop: u32, state: u8) {
+    s.tx[i] = x
+    s.tz[i] = z
+    s.goal[i] = stop
+    s.state[i] = state
+}
+
+/// A random finished building that does something, or the cradle.
+priv fn any_building(mut s: Swarm, t: Town, making: bool) -> u64 {
+    if t.n < 2 { return 0 }
+    for _ in 0..7u64 {
+        let k = (roll(mut s.rng) * t.n.to_f32()).to_u32().to_u64()
+        if t.prog[k] < 1.0 { continue }
+        if !making || BLD[t.kind[k].to_u64() * BLD_STRIDE + 7] > 0.0 { return k }
+    }
+    0
+}
+priv fn door(mut s: Swarm, t: Town, i: u64, b: u64, state: u8) {
+    // Stand on the street side, spread along the frontage.
+    let a = t.rot[b]
+    let off = (roll(mut s.rng) - 0.5) * hi(2.0, lo(t.w[b], t.d[b]) * 1.2)
+    let deep = (if a > 1.0 && a < 2.0 || a > 4.0 { t.w[b] } else { t.d[b] }) + 1.0 + roll(mut s.rng) * 1.6
+    aim(mut s, i, t.x[b] + a.sin() * deep + a.cos() * off, t.z[b] + a.cos() * deep - a.sin() * off, t.stop[b], state)
+}
+priv fn heap(mut s: Swarm, n: Nav, l: Land, i: u64, r: u32) -> u64 {
+    // Mostly the shortest walks, with enough noise to spread a crowd.
+    let best: u64 = 0
+    let score: f32 = 99999.0
+    let loose = 10.0 + s.have[0].to_f32() * 0.12
+    for k in 0..DEPOSITS {
+        if l.dep_res[k] != r { continue }
+        let q = n.dep_len[k] + roll(mut s.rng) * loose
+        if q < score {
+            score = q
+            best = k
+        }
+    }
+    let a = roll(mut s.rng) * TAU
+    let d = 5.5 + roll(mut s.rng) * 4.5
+    aim(mut s, i, l.dep_x[best] + a.cos() * d, l.dep_z[best] + a.sin() * d, cell_index(l.dep_x[best], l.dep_z[best]), ST_OUT)
+    best
+}
+priv fn launch(mut s: Swarm, i: u64, x: f32, z: f32, state: u8) {
+    s.tx[i] = x
+    s.tz[i] = z
+    s.span[i] = hi(1.0, len2(x - s.x[i], z - s.z[i]))
+    s.state[i] = state
+}
+
+/// Hand a robot its next errand.
+priv fn assign(mut s: Swarm, c: Colony, t: Town, n: Nav, l: Land, i: u64) {
+    let j = s.role[i].to_u64()
+    if s.have[j] > s.want[j] {
+        for k in 0..ROLE_N {
+            if s.have[k] < s.want[k] {
+                s.have[j] -= 1
+                s.have[k] += 1
+                j = k
+                s.role[i] = k.to_u8()
+                break
+            }
+        }
+    }
+    s.cargo[i] = 0
+    s.span[i] = c.time.to_f32()
+    if j == J_SCAVENGER {
+        s.after[i] = heap(mut s, n, l, i, R_SCRAP.to_u32()).to_u32()
+        return
+    }
+    if j == J_MINER {
+        let q = roll(mut s.rng).to_f64()
+        let r = R_ORE
+        for k in 0..RES_N {
+            if c.dig[k] <= 0.0 { continue }
+            q -= c.dig[k]
+            r = k
+            if q <= 0.0 { break }
+        }
+        s.cargo[i] = 0
+        if remote(r) {
+            let pick = roll(mut s.rng) * 36.0
+            for k in 0..SITES {
+                let e = (pick.to_u32().to_u64() + k) % SITES
+                if c.site[e] >= 2.0 && l.site_res[e] == r.to_u32() {
+                    s.after[i] = 1000 + e.to_u32()
+                    let a = roll(mut s.rng) * TAU
+                    launch(mut s, i, l.site_x[e] + a.cos() * 13.0, l.site_z[e] + a.sin() * 13.0, ST_FLY_OUT)
+                    return
+                }
+            }
+        }
+        s.after[i] = heap(mut s, n, l, i, r.to_u32()).to_u32()
+        return
+    }
+    if j == J_HAULER || j == J_QUANTUM {
+        let a = any_building(mut s, t, true)
+        s.after[i] = a.to_u32()
+        door(mut s, t, i, a, ST_OUT)
+        return
+    }
+    if j == J_BUILDER && t.waiting > 0 {
+        // Collect parts from the nearest store first, then weld.
+        for k in 0..t.n.to_u64() {
+            if t.prog[k] < 1.0 && (roll(mut s.rng) < 0.4 || k + 1 == t.n.to_u64()) {
+                s.after[i] = k.to_u32()
+                s.cargo[i] = (R_PLATE + 1).to_u8()
+                door(mut s, t, i, k, ST_OUT)
+                return
+            }
+        }
+    }
+    if j == J_SCOUT {
+        let a = (roll(mut s.rng) * 12.0).floor() / 12.0 * TAU
+        s.after[i] = 2000
+        if has(c, F_FLIGHT) {
+            launch(mut s, i, a.cos() * 1400.0, a.sin() * 1400.0, ST_FLY_OUT)
+            return
+        }
+        let x = limit(a.cos() * 420.0, -304.0, 304.0)
+        let z = limit(a.sin() * 420.0, -304.0, 304.0)
+        aim(mut s, i, x, z, cell_index(x, z), ST_OUT)
+        return
+    }
+    if j == J_CONSTRUCTOR {
+        for k in 0..MEGA_N {
+            if c.mega_on[k] > 0.0 && roll(mut s.rng) < 0.6 {
+                let (mx, mz) = mega_spot(k)
+                s.after[i] = 3000 + k.to_u32()
+                let a = roll(mut s.rng) * TAU
+                let r = 10.0 + roll(mut s.rng) * 34.0
+                launch(mut s, i, mx + a.cos() * r, mz + a.sin() * r, ST_FLY_OUT)
+                return
+            }
+        }
+    }
+    if j == J_GARDENER {
+        // Few enough beds that everyone can share the paths to them.
+        let a = (roll(mut s.rng) * 14.0).floor() / 14.0 * TAU
+        let r = 60.0 + (roll(mut s.rng) * 4.0).floor() * 62.0
+        s.after[i] = 2001
+        let x = a.cos() * r
+        let z = a.sin() * r
+        aim(mut s, i, x + roll(mut s.rng) * 12.0 - 6.0, z + roll(mut s.rng) * 12.0 - 6.0, cell_index(x, z), ST_OUT)
+        return
+    }
+    let b = any_building(mut s, t, false)
+    if j == J_FABRICATOR || j == J_RESEARCHER {
+        let kind = if j == J_FABRICATOR { B_CRADLE } else { B_LAB }
+        for k in 0..t.n.to_u64() { if t.kind[k].to_u64() == kind && t.prog[k] >= 1.0 && roll(mut s.rng) < 0.35 { b = k } }
+    }
+    s.after[i] = b.to_u32()
+    door(mut s, t, i, b, ST_OUT)
+}
+
+/// Where each megastructure stands: a ring beyond the city wall.
+pub fn mega_spot(k: u64) -> (f32, f32) {
+    let a = k.to_f32() * 2.39996 + 0.6
+    let r: f32 = 470.0 + (k % 3).to_f32() * 90.0
+    (a.cos() * r, a.sin() * r)
+}
+
+priv fn hatch(mut s: Swarm, t: Town) {
+    let i = s.n.to_u64()
+    let x: f32 = 0.0
+    let z: f32 = 14.0
+    if s.gift > 0 {
+        s.gift -= 1
+        x = s.gift_x
+        z = s.gift_z
+    } else {
+        let b: u64 = 0
+        for _ in 0..12u64 {
+            let k = (roll(mut s.rng) * t.n.to_f32()).to_u32().to_u64()
+            if t.kind[k] == B_CRADLE.to_u32() && t.prog[k] >= 1.0 {
+                b = k
+                break
+            }
+        }
+        let a = t.rot[b]
+        let deep = (if a > 1.0 && a < 2.0 || a > 4.0 { t.w[b] } else { t.d[b] }) + 1.4
+        x = t.x[b] + a.sin() * deep
+        z = t.z[b] + a.cos() * deep
+    }
+    s.x[i] = x
+    s.z[i] = z
+    s.y[i] = 0.0
+    s.vx[i] = 0.0
+    s.vz[i] = 0.0
+    s.face[i] = roll(mut s.rng) * TAU
+    s.phase[i] = roll(mut s.rng) * 6.0
+    s.timer[i] = 0.9
+    s.span[i] = 1.0
+    s.state[i] = ST_NEW
+    s.cargo[i] = 0
+    s.done[i] = 0
+    s.grow[i] = 0
+    let j: u64 = 0
+    let gap: i32 = -1000000
+    for k in 0..ROLE_N {
+        let g = s.want[k].to_i32() - s.have[k].to_i32()
+        if g > gap {
+            gap = g
+            j = k
+        }
+    }
+    s.role[i] = j.to_u8()
+    s.have[j] += 1
+    s.n += 1
+}
+
+/// Deposit work leaves a mark: heaps sink, pits deepen.
+priv fn unload(mut s: Swarm, mut c: Colony, l: Land, i: u64) {
+    s.done[i] += 1
+    s.trips += 1.0
+    let j = s.role[i].to_u64()
+    if (j != J_SCAVENGER && j != J_MINER) || s.after[i] >= 1000 { return }
+    let r = l.dep_res[s.after[i].to_u64()].to_u64()
+    // Time the walk. The formula uses what robots really do, crowds and all.
+    let took = (c.time.to_f32() - s.span[i]).to_f64() - LOAD_TIME - DROP_TIME
+    if took > 0.2 && took < 400.0 {
+        let d = took * pace(c) * 0.5
+        c.trip[r] = if c.trip[r] < 1.0 { d } else { c.trip[r] + (d - c.trip[r]) * 0.02 }
+    }
+    if c.phys == 0 { return }
+    let each = c.crew[j].f() / hi(1.0, s.have[j].to_f32()).to_f64()
+    c.inbox[r] += haulage(c, r).f() * (0.3 + 0.7 * c.grid) * (1.0 + c.morale) * each
+}
+
+priv fn arrive(mut s: Swarm, mut c: Colony, t: Town, n: Nav, l: Land, i: u64) {
+    let st = s.state[i]
+    let j = s.role[i].to_u64()
+    if st == ST_OUT || st == ST_FLY_OUT {
+        s.state[i] = ST_WORK
+        s.timer[i] = LOAD_TIME.to_f32() * (0.7 + roll(mut s.rng) * 0.6)
+        if j == J_BUILDER || j == J_ENGINEER || j == J_FABRICATOR || j == J_CONSTRUCTOR { s.timer[i] = 3.0 + roll(mut s.rng) * 5.0 }
+        if j == J_HAULER { s.timer[i] = 0.7 }
+        if j == J_GARDENER || j == J_SCOUT || j == J_RESEARCHER { s.timer[i] = 2.0 + roll(mut s.rng) * 4.0 }
+        return
+    }
+    if st == ST_WORK {
+        s.cargo[i] = 0
+        if s.after[i] >= 1000 {
+            if s.after[i] < 2000 { s.cargo[i] = (l.site_res[(s.after[i] - 1000).to_u64()] + 1).to_u8() }
+            if !at_home(s.x[i], s.z[i]) {
+                let b = any_building(mut s, t, false)
+                launch(mut s, i, t.x[b] + t.rot[b].sin() * (t.d[b] + 2.0), t.z[b] + t.rot[b].cos() * (t.d[b] + 2.0), ST_FLY_BACK)
+                return
+            }
+            assign(mut s, c, t, n, l, i)
+            return
+        }
+        if j == J_SCAVENGER || j == J_MINER {
+            let k = s.after[i].to_u64() % 28
+            s.cargo[i] = (l.dep_res[k] + 1).to_u8()
+            door(mut s, t, i, n.dep_sink[k].to_u64(), ST_BACK)
+            return
+        }
+        if j == J_HAULER || j == J_QUANTUM {
+            let kind = t.kind[s.after[i].to_u64() % 1024].to_u64()
+            let r = BLD[kind * BLD_STRIDE + 24]
+            s.cargo[i] = if r >= 0.0 && r != R_DATA.to_f64() { r.to_u8() + 1 } else { (R_SCRAP + 1).to_u8() }
+            let b = any_building(mut s, t, false)
+            door(mut s, t, i, b, ST_BACK)
+            return
+        }
+        s.done[i] += 1
+        assign(mut s, c, t, n, l, i)
+        return
+    }
+    if st == ST_BACK || st == ST_FLY_BACK {
+        s.state[i] = ST_DROP
+        s.timer[i] = DROP_TIME.to_f32()
+        return
+    }
+    if st == ST_DROP { unload(mut s, mut c, l, i) }
+    assign(mut s, c, t, n, l, i)
+}
+
+@inline priv fn thick(s: Swarm, gx: u32, gz: u32) -> f32 { s.crowd[(gz * 320 + gx).to_u64()].to_f32() }
+
+/// Advance the crowd. Robots beyond the detail radius move at a quarter rate
+/// with a quarter the updates, so distance costs almost nothing.
+pub fn step_swarm(mut s: Swarm, mut c: Colony, mut t: Town, mut n: Nav, mut l: Land, hx: f32, hz: f32, dt: f32) {
+    s.clock += 1
+    n.clock += 1
+    n.budget = if n.built < 24 { 6 } else { 2 }
+    let target = c.pop.n()
+    let cap = s.limit.to_f64()
+    let count = (if target < cap { target } else { cap }).to_u32()
+    // Each role keeps its share of the visible crowd.
+    let left = count
+    for j in 0..ROLE_N {
+        let k = if target <= cap { c.crew[j].n() } else { (c.crew[j].div(c.pop).f() * cap + 0.5).floor() }
+        s.want[j] = if k.to_u32() > left { left } else { k.to_u32() }
+        left -= s.want[j]
+    }
+    s.want[0] += left
+    let births: u32 = 0
+    if count > s.n + 150 {
+        // Coming back to a running settlement: everyone is already out working.
+        while s.n < count && births < 5000 {
+            let i = s.n.to_u64()
+            hatch(mut s, t)
+            let b = any_building(mut s, t, false)
+            let a = roll(mut s.rng) * TAU
+            let d = hi(t.w[b], t.d[b]) + 1.0 + roll(mut s.rng) * 26.0
+            s.x[i] = limit(t.x[b] + a.cos() * d, -312.0, 312.0)
+            s.z[i] = limit(t.z[b] + a.sin() * d, -312.0, 312.0)
+            s.y[i] = ground(l, s.x[i], s.z[i])
+            s.grow[i] = 255
+            s.timer[i] = 0.05 + roll(mut s.rng) * 0.6
+            births += 1
+        }
+    }
+    while s.n < count && births < 60 {
+        hatch(mut s, t)
+        births += 1
+    }
+    while s.n > count {
+        s.n -= 1
+        s.have[s.role[s.n.to_u64()].to_u64()] -= 1
+    }
+    c.live = s.n
+    c.phys = if target <= cap && target <= 3000.0 { 1 } else { 0 }
+
+    let speed = lo(pace(c).to_f32(), 9.5)
+    let fly: f32 = 24.0
+    let near2 = s.detail * s.detail
+    if s.clock % 2 == 0 { for i in 0..102400u64 { s.crowd[i] = 0 } }
+    let total = s.n.to_u64()
+    for i in 0..total {
+        let x = s.x[i]
+        let z = s.z[i]
+        let inside = at_home(x, z)
+        let gx: u32 = 0
+        let gz: u32 = 0
+        if inside {
+            gx = ((x + HOME) * 0.5).to_u32()
+            gz = ((z + HOME) * 0.5).to_u32()
+            if s.clock % 2 == 0 {
+                let q = (gz * 320 + gx).to_u64()
+                if s.crowd[q] < 250 { s.crowd[q] += 1 }
+            }
+        }
+        let far = (x - hx) * (x - hx) + (z - hz) * (z - hz) > near2
+        let h = dt
+        if far {
+            if (i.to_u32() + s.clock) & 3 != 0 { continue }
+            h = dt * 4.0
+        }
+        let st = s.state[i]
+        if st == ST_LED { continue }
+        if st == ST_WORK || st == ST_DROP || st == ST_NEW {
+            s.timer[i] -= h
+            s.vx[i] *= 0.8
+            s.vz[i] *= 0.8
+            if st == ST_NEW && s.grow[i] < 255 { s.grow[i] = (limit(1.0 - s.timer[i] / 0.9, 0.0, 1.0) * 255.0).to_u8() }
+            if st == ST_WORK {
+                let a = (s.tx[i] - x).atan2(s.tz[i] - z)
+                if len2(s.tx[i] - x, s.tz[i] - z) > 0.3 { s.face[i] += turn(s.face[i], a) * 0.1 }
+                s.phase[i] += h * 5.0
+            }
+            if st == ST_NEW || st == ST_DROP { s.y[i] = ground(l, x, z) }
+            if s.timer[i] <= 0.0 { arrive(mut s, mut c, t, n, l, i) }
+            continue
+        }
+        if st == ST_FLY_OUT || st == ST_FLY_BACK {
+            let dx = s.tx[i] - x
+            let dz = s.tz[i] - z
+            let d = len2(dx, dz)
+            let go = fly * h
+            if d <= go * 1.5 {
+                s.y[i] = ground(l, x, z)
+                arrive(mut s, mut c, t, n, l, i)
+                continue
+            }
+            let k = go / d
+            s.vx[i] = dx / d * fly
+            s.vz[i] = dz / d * fly
+            s.x[i] = x + dx * k
+            s.z[i] = z + dz * k
+            s.face[i] += turn(s.face[i], dx.atan2(dz)) * lo(1.0, h * 6.0)
+            // Climb out, cruise, settle. The lane height keeps traffic layered.
+            let p = d / s.span[i]
+            let lane = 26.0 + (i % 13).to_f32() * 1.7
+            let roof = lane + (if s.after[i] >= 1000 && s.after[i] < 2000 { hi(0.0, l.site_y[(s.after[i] - 1000).to_u64()]) } else { 40.0f32 })
+            let edge = lo(ease(0.0, 0.12, p), ease(0.0, 0.12, 1.0 - p))
+            let floor_y = if edge < 1.0 { ground(l, x, z) } else { 0.0f32 }
+            s.y[i] = mix(floor_y, roof, edge)
+            s.phase[i] += h * 9.0
+            continue
+        }
+        // On foot.
+        let dx = s.tx[i] - x
+        let dz = s.tz[i] - z
+        let d = len2(dx, dz)
+        if d < 0.9 {
+            arrive(mut s, mut c, t, n, l, i)
+            continue
+        }
+        let ux = dx / d
+        let uz = dz / d
+        // Close by, walk straight at it, unless a wall stands in the way.
+        let lost = false
+        let shut = d > 3.0 && t.occ[cell_index(x + ux * 2.8, z + uz * 2.8).to_u64()] == 1
+        if d > 9.0 || shut {
+            let slot = field(mut n, t, s.goal[i])
+            if slot < 640 {
+                let k = heading(n, slot, cell_index(x, z))
+                if k < 8 {
+                    ux = UX[k.to_u64()]
+                    uz = UZ[k.to_u64()]
+                    // Keep right, each robot to its own lane.
+                    let side = ((i * 7) % 16).to_f32() * 0.022
+                    let px = 0.0 - uz
+                    ux += px * (side - 0.1)
+                    uz += UX[k.to_u64()] * (side - 0.1)
+                } else if k == 8 && shut {
+                    // The door is boxed in. The kerb outside will do.
+                    arrive(mut s, mut c, t, n, l, i)
+                    continue
+                } else if k == NO_WAY { lost = true }
+            }
+        }
+        if inside && gx > 0 && gz > 0 && gx < 319 && gz < 319 {
+            let push: f32 = if d < 7.0 { 0.05 } else { 0.11 }
+            ux += limit((thick(s, gx - 1, gz) - thick(s, gx + 1, gz)) * push, -0.6, 0.6)
+            uz += limit((thick(s, gx, gz - 1) - thick(s, gx, gz + 1)) * push, -0.6, 0.6)
+        }
+        if !far {
+            // Step around the player.
+            let ex = x - hx
+            let ez = z - hz
+            let e = ex * ex + ez * ez
+            if e < 3.2 {
+                let m = 1.0 / hi(0.2, e.sqrt())
+                ux += ex * m * 1.4
+                uz += ez * m * 1.4
+            }
+        }
+        let quick = speed * (0.9 + (hash1(i.to_u32()) & 255).to_f32() * 0.0008)
+        let grip = chase(6.0, h)
+        s.vx[i] += (ux * quick - s.vx[i]) * grip
+        s.vz[i] += (uz * quick - s.vz[i]) * grip
+        let nx = x + s.vx[i] * h
+        let nz = z + s.vz[i] * h
+        // Walls are cells. Slide along them; never enter one from outside.
+        // A robot walled in on every side climbs over.
+        if inside && d > 3.0 && !lost {
+            let here = t.occ[cell_index(x, z).to_u64()] == 1
+            if !here {
+                if t.occ[cell_index(nx, z).to_u64()] == 1 {
+                    nx = x
+                    s.vx[i] = 0.0
+                }
+                if t.occ[cell_index(nx, nz).to_u64()] == 1 {
+                    nz = z
+                    s.vz[i] = 0.0
+                }
+            }
+        }
+        s.x[i] = limit(nx, -319.0, 319.0)
+        s.z[i] = limit(nz, -319.0, 319.0)
+        s.y[i] = ground(l, s.x[i], s.z[i])
+        let v = len2(s.vx[i], s.vz[i])
+        s.phase[i] += v * h
+        if v > 0.4 { s.face[i] += turn(s.face[i], s.vx[i].atan2(s.vz[i])) * lo(1.0, h * 9.0) }
+        if (i.to_u32() + s.clock) & 31 < 2 && inside {
+            // Footfall wears a path into the ground.
+            let o = (gz * 320 + gx).to_u64() * 4 + 1
+            if l.map[o] < 252 { l.map[o] += 2 }
+        }
+    }
+    if s.clock % 8 == 0 { survey_step(mut n, t, l, mut c) }
+}

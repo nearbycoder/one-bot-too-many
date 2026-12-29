@@ -1,0 +1,47 @@
+{
+  "name": "one-bot-too-many",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build && cp -r licenses THIRD_PARTY.md LICENSE dist/",
+    "preview": "vite preview",
+    "setup": "bash tools/setup.sh",
+    "engine": "bash tools/engine.sh",
+    "assets": "bash tools/export.sh && node tools/pack.mjs",
+    "thumbs": "node tools/thumbs.mjs",
+    "shots": "node tools/shots.mjs",
+    "format": "prettier --write .",
+    "check": "tsc -p .",
+    "test": "node tests/engine.mjs && node tests/physical.mjs",
+    "test:blood": "tools/blood test",
+    "test:play": "node tests/play.mjs",
+    "test:features": "node tests/features.mjs early && node tests/features.mjs saves && node tests/features.mjs late && node tests/features.mjs end",
+    "test:site": "node tests/site.mjs",
+    "bench": "node benchmarks/swarm.mjs",
+    "bench:render": "node benchmarks/render.mjs",
+    "bench:pacing": "node benchmarks/pacing.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^6.0.2",
+    "@fontsource/barlow": "^6.0.1",
+    "@fontsource/barlow-condensed": "^6.0.1",
+    "@types/node": "^26.6.12",
+    "@webgpu/types": "^0.1.74",
+    "gltf-validator": "^2.0.0-dev.3.10",
+    "meshoptimizer": "^1.3.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "description": "A 3D automation game about one robot that builds another. Simulation in Blood, models in Bloodshot, WebGPU in the browser.",
+  "repository": "github:nearbycoder/one-bot-too-many",
+  "homepage": "https://nearbycoder.github.io/one-bot-too-many/",
+  "engines": {
+    "node": ">=24"
+  }
+}

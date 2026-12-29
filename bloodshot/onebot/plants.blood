@@ -1,0 +1,525 @@
+/// The settlement, second half: furnaces, looms, launch towers and benches.
+namespace bloodshot.onebot
+
+priv fn hall(mut b: Bin, x: f32, z: f32, w: f32, h: f32, d: f32, body: u64, trim: u64) {
+    bx(mut b, body, x, 0.25, z, w, h, d, 0.22)
+    bx(mut b, trim, x, h - 0.1, z, w + 0.3, 0.55, d + 0.3, 0.14)
+}
+/// Saw-tooth factory roof with glass to the north.
+priv fn sawtooth(mut b: Bin, x: f32, y: f32, z: f32, w: f32, d: f32, n: u32, c: u64) {
+    let k = w / n.to_f32()
+    for i in 0..n {
+        let q = x - w * 0.5 + k * (i.to_f32() + 0.5)
+        tip(mut b, c, q, y + k * 0.28, z, k * 1.12, 0.16, d, 0.0, 0.0, 0.5)
+        bx(mut b, LAMP, q + k * 0.46, y, z, 0.1, k * 0.52, d * 0.94, 0.0)
+    }
+}
+
+priv fn plants(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    metalwork(mut s, mut g)
+    fine_work(mut s, mut g)
+    study(mut s, mut g)
+    orbit_yard(mut s, mut g)
+    odd_physics(mut s, mut g)
+    commons(mut s, mut g)
+}
+
+priv fn metalwork(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    let n = "smelter"
+    let b = bin()
+    slab(mut b, 15.0, 11.0)
+    cy(mut b, RUST, -2.6, 0.25, -0.6, 3.7, 2.7, 6.4, 20)
+    for i in 0..3u32 { cy(mut b, COAL, -2.6, 1.4 + i.to_f32() * 1.9, -0.6, 3.52 - i.to_f32() * 0.3, 3.44 - i.to_f32() * 0.3, 0.34, 20) }
+    cy(mut b, COAL, -2.6, 6.6, -0.6, 2.8, 2.0, 0.9, 20)
+    cy(mut b, FIRE, -2.6, 7.4, -0.6, 1.6, 1.6, 0.16, 16)
+    bx(mut b, COAL, -2.6, 0.5, 2.6, 2.6, 2.6, 0.9, 0.12)
+    bx(mut b, FIRE, -2.6, 0.8, 2.9, 1.8, 1.7, 0.4, 0.06)
+    // Pour channel to the moulds.
+    bx(mut b, COAL, 1.2, 0.3, 3.6, 6.0, 0.4, 1.0, 0.0)
+    bx(mut b, FIRE, 1.2, 0.66, 3.6, 5.8, 0.06, 0.6, 0.0)
+    hall(mut b, 4.2, -1.6, 4.8, 3.6, 6.0, CREAM, ORANGE)
+    windows(mut b, 4.2, 1.7, 1.42, 3, 1.4, 0.9, 1.0)
+    chimney(mut b, 2.8, 3.8, -3.4, 0.7, 7.6)
+    chimney(mut b, 5.2, 3.8, -3.4, 0.7, 6.0)
+    pipe(mut b, COPPER, 1.4, 0.4, -3.6, -1.4, 5.2, -2.6, 0.32)
+    for i in 0..4u32 { bx(mut b, STEEL, 5.4, 0.25 + i.to_f32() * 0.24, 3.8, 2.2, 0.2, 1.4, 0.0) }
+    done(mut s, mut g, n, move b)
+    let k = bin()
+    cy(mut k, COAL, 0.0, -1.2, 0.0, 0.5, 0.8, 1.1, 12)
+    cy(mut k, FIRE, 0.0, -0.2, 0.0, 0.66, 0.66, 0.06, 12)
+    rod(mut k, IRON, 0.0, 0.0, 0.0, 0.0, 1.6, 0.0, 0.05, 0.05, 5)
+    send(mut s, mut g, n, "piston", 1.4, 5.8, 1.6, move k)
+
+    let n2 = "gearworks"
+    let c = bin()
+    slab(mut c, 15.0, 11.0)
+    hall(mut c, 0.0, -1.8, 13.4, 3.9, 6.2, TEAL, CREAM)
+    sawtooth(mut c, 0.0, 4.3, -1.8, 12.6, 6.0, 4, COAL)
+    door3(mut c, 4.4, 1.35, 2.8, 2.7)
+    for i in 0..3u32 { bx(mut c, STEEL, -5.6 + i.to_f32() * 0.4, 0.25, 4.2, 0.3, 1.6, 1.6, 0.05) }
+    chimney(mut c, 5.8, 4.2, -4.0, 0.45, 3.6)
+    done(mut s, mut g, n2, move c)
+    let spots: [f32; 9] = [-4.4, 2.5, 1.5, -1.7, 3.0, 1.05, -1.9, 1.35, 0.7]
+    for i in 0..3u64 {
+        let w = bin()
+        gearwheel(mut w, [YELLOW, ORANGE, STEEL][i], spots[i * 3 + 2], 0.2, [12u32, 9u32, 7u32][i])
+        send(mut s, mut g, n2, if i % 2 == 0 { "spin_z" } else { "spin_zr" }, spots[i * 3], spots[i * 3 + 1], 1.66, move w)
+    }
+
+    let n3 = "foundry"
+    let d = bin()
+    slab(mut d, 19.0, 15.0)
+    hall(mut d, -2.4, -2.0, 12.6, 5.4, 9.4, RUST, COAL)
+    for i in 0..3u32 { chimney(mut d, -6.6 + i.to_f32() * 4.0, 5.5, -4.4, 1.0, 9.6 - i.to_f32() * 1.3) }
+    sawtooth(mut d, -2.4, 5.7, 0.2, 11.6, 4.0, 3, COAL)
+    bx(mut d, COAL, -2.4, 0.25, 2.8, 7.4, 4.0, 0.5, 0.1)
+    bx(mut d, FIRE, -2.4, 0.5, 2.95, 6.6, 3.0, 0.3, 0.05)
+    for i in 0..6u32 { bx(mut d, COAL, -5.2 + i.to_f32() * 1.12, 0.5, 3.12, 0.22, 3.1, 0.2, 0.0) }
+    cy(mut d, STEEL, 6.4, 0.25, -3.0, 2.2, 2.2, 7.6, 18)
+    ball(mut d, STEEL, 6.4, 7.8, -3.0, 2.2, 1.2, 2.2, 2)
+    ladder(mut d, 6.4, 0.3, -0.72, 7.4)
+    pipe(mut d, COPPER, 6.4, 0.3, 1.4, 3.6, 4.2, 0.4, 0.42)
+    for i in 0..4u32 { bx(mut d, STEEL, 5.0 + (i % 2).to_f32() * 2.3, 0.25 + (i / 2).to_f32() * 0.7, 4.8, 2.0, 0.6, 1.8, 0.08) }
+    done(mut s, mut g, n3, move d)
+    let h = bin()
+    bx(mut h, YELLOW, 0.0, 0.0, 0.0, 1.0, 0.8, 1.0, 0.1)
+    rod(mut h, IRON, 0.0, 0.0, 0.0, 0.0, -1.9, 0.0, 0.07, 0.07, 5)
+    cy(mut h, COAL, 0.0, -3.0, 0.0, 0.7, 1.0, 1.2, 12)
+    send(mut s, mut g, n3, "piston", 3.0, 6.0, 5.0, move h)
+    let i2 = bin()
+    bx(mut i2, YELLOW, 0.0, 0.0, 0.0, 8.4, 0.5, 0.6, 0.06)
+    bx(mut i2, STEEL, -4.0, -6.2, 0.0, 0.4, 6.3, 0.4, 0.0)
+    bx(mut i2, STEEL, 4.0, -6.2, 0.0, 0.4, 6.3, 0.4, 0.0)
+    send(mut s, mut g, n3, "still", 4.4, 6.5, 5.0, move i2)
+
+    let n4 = "wiremill"
+    let w = bin()
+    slab(mut w, 11.0, 11.0)
+    hall(mut w, 0.0, -2.0, 9.6, 3.4, 5.6, CREAM, COPPER)
+    windows(mut w, 0.0, 1.8, 0.82, 4, 2.0, 1.2, 0.9)
+    for f in [-1.0f32, 1.0f32] { bx(mut w, STEEL, f * 1.7, 0.25, 3.4, 0.3, 2.6, 0.9, 0.0) }
+    chimney(mut w, 3.4, 3.8, -3.4, 0.5, 2.8)
+    done(mut s, mut g, n4, move w)
+    for i in 0..2u32 {
+        let r = bin()
+        rod(mut r, COPPER, -0.95, 0.0, 0.0, 0.95, 0.0, 0.0, 0.95, 0.95, 18)
+        for f in [-1.0f32, 1.0f32] { rod(mut r, WOOD, f * 0.95, 0.0, 0.0, f * 1.12, 0.0, 0.0, 1.35, 1.35, 18) }
+        for k2 in 0..5u32 { rod(mut r, ORANGE, k2.to_f32() * 0.36 - 0.8, 0.0, 0.0, k2.to_f32() * 0.36 - 0.68, 0.0, 0.0, 1.0, 1.0, 18) }
+        send(mut s, mut g, n4, "wheel", 0.0 + i.to_f32() * 3.4 - 3.4 + (if i == 1 { 3.4f32 } else { 0.0f32 }), 1.75, 3.4, move r)
+    }
+}
+
+priv fn fine_work(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    let n = "press"
+    let b = bin()
+    slab(mut b, 15.0, 11.0)
+    hall(mut b, 0.0, -2.2, 13.0, 4.0, 5.6, WHITE, TEAL)
+    windows(mut b, 0.0, 2.2, 0.62, 6, 2.0, 1.4, 0.5)
+    // The printed street on the roof.
+    bx(mut b, LEAF, 0.0, 4.4, -2.2, 11.6, 0.18, 4.6, 0.0)
+    for i in 0..9u32 { bx(mut b, GOLD, i.to_f32() * 1.3 - 5.2, 4.58, -2.2 + ((i * 5) % 3).to_f32() * 0.9 - 0.9, 1.1, 0.05, 0.12, 0.0) }
+    for i in 0..5u32 { bx(mut b, COAL, i.to_f32() * 2.4 - 4.8, 4.58, -2.4 + (i % 2).to_f32() * 1.2, 1.2, 0.4, 0.9, 0.0) }
+    for f in [-1.0f32, 1.0f32] { bx(mut b, STEEL, f * 2.6, 0.25, 3.0, 0.5, 4.4, 1.6, 0.06) }
+    bx(mut b, ORANGE, 0.0, 4.3, 3.0, 6.2, 0.8, 2.0, 0.12)
+    bx(mut b, COAL, 0.0, 0.25, 3.0, 4.4, 0.9, 2.2, 0.06)
+    bx(mut b, LEAF, 0.0, 1.15, 3.0, 2.4, 0.08, 1.5, 0.0)
+    done(mut s, mut g, n, move b)
+    let p = bin()
+    cy(mut p, STEEL, -1.0, 0.0, 0.0, 0.24, 0.24, 2.0, 8)
+    cy(mut p, STEEL, 1.0, 0.0, 0.0, 0.24, 0.24, 2.0, 8)
+    bx(mut p, YELLOW, 0.0, -0.5, 0.0, 3.4, 0.6, 1.8, 0.08)
+    bx(mut p, AQUA, 0.0, -0.56, 0.0, 2.2, 0.08, 1.4, 0.0)
+    send(mut s, mut g, n, "piston", 0.0, 2.9, 3.0, move p)
+
+    let n2 = "cellplant"
+    let c = bin()
+    slab(mut c, 15.0, 11.0)
+    hall(mut c, -2.8, -1.4, 8.0, 3.8, 7.0, CREAM, YELLOW)
+    door3(mut c, -2.8, 2.15, 2.6, 2.4)
+    for i in 0..4u32 {
+        let x = 3.4 + (i % 2).to_f32() * 2.7
+        let z = (i / 2).to_f32() * 3.6 - 2.8
+        cy(mut c, GLASS, x, 0.25, z, 1.05, 1.05, 4.4, 14)
+        cy(mut c, YELLOW, x, 0.4, z, 0.8, 0.8, 1.2 + i.to_f32() * 0.7, 12)
+        cy(mut c, COAL, x, 4.6, z, 1.15, 0.9, 0.5, 14)
+        cy(mut c, AQUA, x, 5.1, z, 0.2, 0.2, 0.5, 8)
+    }
+    pipe(mut c, COPPER, 4.7, 5.4, -2.8, 4.7, 6.0, 0.8, 0.16)
+    chimney(mut c, -5.4, 4.0, -3.4, 0.55, 3.6)
+    for i in 0..5u32 { cy(mut c, if i % 2 == 0 { YELLOW } else { CREAM }, 2.4 + i.to_f32() * 0.8, 0.25, 4.3, 0.32, 0.32, 0.9, 9) }
+    done(mut s, mut g, n2, move c)
+
+    let n3 = "grinder"
+    let d = bin()
+    slab(mut d, 11.0, 11.0)
+    cy(mut d, WHITE, 0.0, 0.25, -0.8, 4.4, 4.2, 2.6, 8)
+    cy(mut d, TEAL, 0.0, 2.8, -0.8, 4.5, 4.1, 0.5, 8)
+    for f in [-1.0f32, 1.0f32] { rod(mut d, STEEL, f * 3.2, 3.2, -0.8, f * 2.5, 6.0, -0.8, 0.26, 0.22, 7) }
+    door3(mut d, 0.0, 3.2, 1.6, 1.9)
+    jewel(mut d, GEM, -3.9, 0.2, 3.9, 0.5, 1.8, 0.2, 0.4)
+    jewel(mut d, GEM, -3.2, 0.2, 4.4, 0.34, 1.1, -0.3, 1.4)
+    done(mut s, mut g, n3, move d)
+    let l = bin()
+    l.m[GLASS].push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2), at(0.0, 0.0, 0.0).scaled(2.2, 2.2, 0.5))
+    hoop(mut l, GOLD, 0.0, 0.0, 0.0, 2.25, 0.16, 28, 6)
+    ball(mut l, AQUA, 0.0, 0.0, 0.0, 0.5, 0.5, 0.3, 1)
+    send(mut s, mut g, n3, "slow", 0.0, 6.0, -0.8, move l)
+
+    let n4 = "loom"
+    let e = bin()
+    slab(mut e, 15.0, 15.0)
+    hall(mut e, 0.0, -4.0, 13.0, 4.6, 5.6, MOSS, CREAM)
+    windows(mut e, 0.0, 2.4, -1.18, 5, 2.4, 1.4, 1.2)
+    for f in [-1.0f32, 1.0f32] {
+        bx(mut e, WOOD, f * 5.4, 0.25, 2.8, 0.7, 8.4, 0.7, 0.08)
+        ball(mut e, LEAF, f * 6.2, 0.6, 5.8, 1.0, 0.8, 1.0, 1)
+    }
+    bx(mut e, WOOD, 0.0, 8.2, 2.8, 12.2, 0.7, 0.9, 0.1)
+    bx(mut e, WOOD, 0.0, 0.9, 2.8, 11.0, 0.5, 0.7, 0.08)
+    for i in 0..20u32 { rod(mut e, if i % 3 == 0 { LEAF } else if i % 3 == 1 { COAL } else { GOLD }, i.to_f32() * 0.5 - 4.75, 1.3, 2.8, i.to_f32() * 0.5 - 4.75, 8.3, 2.8, 0.06, 0.06, 4) }
+    bx(mut e, MOSS, 0.0, 1.4, 2.8, 10.0, 2.6, 0.2, 0.0)
+    done(mut s, mut g, n4, move e)
+    let t = bin()
+    bx(mut t, ORANGE, 0.0, 0.0, 0.0, 10.4, 0.36, 0.6, 0.06)
+    send(mut s, mut g, n4, "piston", 0.0, 5.4, 2.8, move t)
+
+    let n5 = "cryo"
+    let h = bin()
+    slab(mut h, 15.0, 15.0)
+    for i in 0..4u32 {
+        let x = (i % 2).to_f32() * 6.4 - 3.2
+        let z = (i / 2).to_f32() * 6.4 - 3.2
+        let q = 11.0 + (i * 3 % 4).to_f32() * 1.6
+        cy(mut h, WHITE, x, 0.25, z, 2.3, 2.3, q, 18)
+        ball(mut h, WHITE, x, q + 0.2, z, 2.3, 1.3, 2.3, 2)
+        for k in 0..3u32 { cy(mut h, if k == 1 { AQUA } else { TEAL }, x, 1.6 + k.to_f32() * q * 0.3, z, 2.36, 2.36, 0.4, 18) }
+        ball(mut h, ICE, x + 1.4, 0.3, z + 1.6, 1.0, 0.7, 0.8, 1)
+    }
+    pipe(mut h, COPPER, 0.0, 0.3, 0.0, -2.0, 8.0, -2.0, 0.34)
+    pipe(mut h, COPPER, 0.4, 0.3, 0.4, 2.0, 6.0, 2.0, 0.34)
+    ladder(mut h, 3.2, 0.3, 5.6, 10.0)
+    for i in 0..7u32 { rod(mut h, ICE, -5.4 + i.to_f32() * 0.5, 9.0, -5.1, -5.4 + i.to_f32() * 0.5, 7.6 - (i % 3).to_f32() * 0.5, -5.1, 0.14, 0.01, 5) }
+    done(mut s, mut g, n5, move h)
+
+    let n6 = "chipfab"
+    let k = bin()
+    slab(mut k, 19.0, 15.0)
+    hall(mut k, 0.0, -0.8, 16.6, 5.4, 11.0, WHITE, WHITE)
+    bx(mut k, TEAL, 0.0, 2.6, -0.8, 16.8, 0.5, 11.2, 0.05)
+    windows(mut k, -3.0, 3.6, 4.72, 5, 2.0, 1.6, 0.9)
+    windows_side(mut k, 8.32, 3.6, -0.8, 4, 2.4, 1.6, 0.9)
+    windows_side(mut k, -8.32, 3.6, -0.8, 4, 2.4, 1.6, 0.9)
+    door3(mut k, 5.6, 4.75, 2.2, 2.2)
+    for i in 0..6u32 {
+        cy(mut k, STEEL, (i % 3).to_f32() * 5.0 - 5.0, 5.6, (i / 3).to_f32() * 5.0 - 3.4, 1.3, 1.3, 1.6, 14)
+        cy(mut k, COAL, (i % 3).to_f32() * 5.0 - 5.0, 7.2, (i / 3).to_f32() * 5.0 - 3.4, 1.4, 1.1, 0.4, 14)
+    }
+    done(mut s, mut g, n6, move k)
+    for i in 0..3u32 {
+        let f = bin()
+        for j in 0..4u32 { tip(mut f, IRON, 0.0, 0.0, 0.0, 2.1, 0.06, 0.4, 0.3, j.to_f32() * 0.7854, 0.0) }
+        send(mut s, mut g, n6, "rotor", i.to_f32() * 5.0 - 5.0, 7.68, 1.6, move f)
+    }
+}
+
+priv fn study(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    let n = "observatory"
+    let b = bin()
+    slab(mut b, 15.0, 15.0)
+    cy(mut b, CREAM, 0.0, 0.25, 0.0, 5.8, 5.4, 5.4, 24)
+    ring(mut b, GOLD, 0.0, 5.7, 0.0, 5.4, 0.26, 32, 6)
+    for i in 0..9u32 {
+        let a = i.to_f32() * 0.698 + 0.9
+        tip(mut b, LAMP, a.cos() * 5.6, 3.4, a.sin() * 5.6, 0.2, 1.6, 0.7, 0.0, 0.0 - a, 0.0)
+    }
+    door3(mut b, 0.0, 5.5, 2.2, 2.4)
+    done(mut s, mut g, n, move b)
+    let d = bin()
+    for i in 0..13u32 {
+        let a = i.to_f32() * 0.44 + 0.5
+        for k in 0..4u32 {
+            let e = k.to_f32() * 0.38 + 0.16
+            tip(mut d, if k == 3 { STEEL } else { TEAL }, (e.cos() * a.sin()) * 5.0, e.sin() * 5.0, (e.cos() * a.cos()) * 5.0, 2.5 * e.cos() + 0.12, 2.05, 0.2, 0.0 - e, a, 0.0)
+        }
+    }
+    cy(mut d, TEAL, 0.0, 4.7, 0.0, 1.5, 0.6, 0.3, 14)
+    rod(mut d, WHITE, 0.0, 1.0, 0.0, 0.0, 4.6, 5.4, 1.0, 1.2, 14)
+    rod(mut d, COAL, 0.0, 4.5, 5.3, 0.0, 4.72, 5.6, 1.3, 1.3, 14)
+    rod(mut d, AQUA, 0.0, 4.7, 5.55, 0.0, 4.76, 5.64, 1.0, 1.0, 14)
+    send(mut s, mut g, n, "slow", 0.0, 5.7, 0.0, move d)
+
+    let n2 = "vault"
+    let c = bin()
+    slab(mut c, 15.0, 15.0)
+    for i in 0..5u32 { bx(mut c, if i % 2 == 0 { STONE } else { GOLD }, 0.0, 0.25 + i.to_f32() * 1.5, -0.6, 12.4 - i.to_f32() * 2.0, 1.5, 11.6 - i.to_f32() * 2.0, 0.1) }
+    ball(mut c, AQUA, 0.0, 8.8, -0.6, 0.9, 0.9, 0.9, 2)
+    bx(mut c, COAL, 0.0, 0.25, 5.2, 4.0, 3.6, 0.8, 0.2)
+    rod(mut c, GOLD, 0.0, 2.0, 5.5, 0.0, 2.0, 5.85, 1.35, 1.35, 20)
+    for i in 0..2u32 { cy(mut c, STONE, i.to_f32() * 9.0 - 4.5, 0.25, 6.0, 0.6, 0.5, 4.0, 8)
+        ball(mut c, AQUA, i.to_f32() * 9.0 - 4.5, 4.6, 6.0, 0.4, 0.4, 0.4, 1) }
+    done(mut s, mut g, n2, move c)
+    let w = bin()
+    for i in 0..3u32 { tip(mut w, COAL, 0.0, 0.0, 0.1, 2.0, 0.16, 0.14, 0.0, 0.0, i.to_f32() * 1.047) }
+    send(mut s, mut g, n2, "spin_z", 0.0, 2.0, 5.9, move w)
+
+    let n3 = "greenhouse"
+    let h = bin()
+    slab(mut h, 15.0, 11.0)
+    bx(mut h, WOOD, 0.0, 0.25, 0.0, 13.4, 0.8, 9.4, 0.06)
+    for i in 0..5u32 {
+        let x = i.to_f32() * 3.2 - 6.4
+        for k in 0..7u32 {
+            let a = k.to_f32() * 0.5236
+            let e = (k + 1).to_f32() * 0.5236
+            if k < 6 { rod(mut h, WHITE, x, 1.0 + a.sin() * 5.4, a.cos() * 4.5, x, 1.0 + e.sin() * 5.4, e.cos() * 4.5, 0.11, 0.11, 5) }
+        }
+    }
+    for k in 0..6u32 {
+        let a = k.to_f32() * 0.5236 + 0.2618
+        tip(mut h, GLASS, 0.0, 1.0 + a.sin() * 5.2, a.cos() * 4.34, 12.8, 2.5, 0.06, 0.0 - a, 0.0, 0.0)
+    }
+    for i in 0..15u32 {
+        let x = (i % 5).to_f32() * 2.5 - 5.0
+        let z = (i / 5).to_f32() * 2.4 - 2.4
+        ball(mut h, if i % 3 == 0 { MOSS } else { LEAF }, x, 1.6 + (i * 7 % 5).to_f32() * 0.22, z, 0.95, 0.9 + (i * 3 % 4).to_f32() * 0.25, 0.85, 1)
+        if i % 4 == 0 { ball(mut h, ORANGE, x + 0.4, 2.5, z + 0.3, 0.2, 0.2, 0.2, 1) }
+    }
+    done(mut s, mut g, n3, move h)
+
+    let n4 = "spire"
+    let e = bin()
+    slab(mut e, 11.0, 11.0)
+    for i in 0..3u32 {
+        let a = i.to_f32() * 2.0944
+        rod(mut e, WHITE, a.cos() * 4.4, 0.25, a.sin() * 4.4, 0.0, 13.0, 0.0, 0.6, 0.34, 7)
+    }
+    cy(mut e, WHITE, 0.0, 9.0, 0.0, 0.8, 0.3, 17.0, 10)
+    for i in 0..4u32 { ring(mut e, TEAL, 0.0, 13.0 + i.to_f32() * 3.2, 0.0, 2.2 - i.to_f32() * 0.36, 0.14, 22, 5) }
+    ball(mut e, AQUA, 0.0, 26.6, 0.0, 0.9, 1.4, 0.9, 1)
+    ball(mut e, LEAF, 2.6, 0.5, 3.2, 1.0, 0.7, 1.0, 1)
+    done(mut s, mut g, n4, move e)
+    let r = bin()
+    for i in 0..3u32 { ball(mut r, WHITE, (i.to_f32() * 2.0944).cos() * 4.0, (i % 2).to_f32() * 1.0, (i.to_f32() * 2.0944).sin() * 4.0, 1.7, 0.7, 1.2, 1) }
+    send(mut s, mut g, n4, "slow", 0.0, 22.0, 0.0, move r)
+}
+
+priv fn orbit_yard(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    let n = "framer"
+    let b = bin()
+    slab(mut b, 19.0, 15.0)
+    for i in 0..4u32 {
+        let x = i.to_f32() * 5.4 - 8.1
+        for f in [-1.0f32, 1.0f32] { bx(mut b, STEEL, x, 0.25, f * 6.0, 0.6, 12.0, 0.6, 0.0) }
+        bx(mut b, ORANGE, x, 12.0, 0.0, 0.8, 0.8, 13.0, 0.08)
+    }
+    for f in [-1.0f32, 1.0f32] { bx(mut b, STEEL, 0.0, 12.6, f * 6.0, 17.4, 0.6, 0.8, 0.06) }
+    bx(mut b, COAL, 0.0, 0.25, 0.0, 15.0, 1.0, 7.0, 0.1)
+    // A half-folded frame on the jig.
+    for i in 0..5u32 {
+        tip(mut b, WHITE, i.to_f32() * 2.6 - 5.2, 4.2 + (i % 2).to_f32() * 0.5, 0.0, 2.7, 0.24, 5.4, 0.0, 0.0, if i % 2 == 0 { 0.5 } else { -0.5 })
+        tip(mut b, PANEL, i.to_f32() * 2.6 - 5.2, 4.36 + (i % 2).to_f32() * 0.5, 0.0, 2.4, 0.1, 4.8, 0.0, 0.0, if i % 2 == 0 { 0.5 } else { -0.5 })
+    }
+    bx(mut b, CREAM, -7.4, 1.2, 0.0, 2.4, 2.6, 4.0, 0.2)
+    bx(mut b, AQUA, -6.16, 2.4, 0.0, 0.08, 0.7, 2.6, 0.02)
+    done(mut s, mut g, n, move b)
+    let k = bin()
+    bx(mut k, YELLOW, 0.0, 0.0, 0.0, 1.6, 1.0, 2.0, 0.12)
+    rod(mut k, STEEL, 0.0, 0.0, 0.0, 0.0, -3.6, 0.0, 0.2, 0.16, 7)
+    ball(mut k, FIRE, 0.0, -3.7, 0.0, 0.26, 0.26, 0.26, 1)
+    send(mut s, mut g, n, "slide", 0.0, 11.0, 0.0, move k)
+
+    let n2 = "pad"
+    let c = bin()
+    slab(mut c, 23.0, 23.0)
+    cy(mut c, STONE, 0.0, 0.25, 0.0, 8.0, 7.4, 1.6, 8)
+    ring(mut c, YELLOW, 0.0, 1.9, 0.0, 6.4, 0.16, 36, 4)
+    bx(mut c, STEEL, -7.2, 0.25, 0.0, 2.6, 0.6, 2.6, 0.0)
+    let q = bin()
+    truss4(mut q, ORANGE, 1.2, 1.0, 0.0, 21.0, 8, 0.13)
+    for i in 0..3u32 { bx(mut q, CREAM, 2.2, 6.0 + i.to_f32() * 5.6, 0.0, 3.2, 0.7, 1.0, 0.06) }
+    bx(mut q, FIRE, 0.0, 21.2, 0.0, 0.7, 0.7, 0.7, 0.08)
+    send(mut s, mut g, n2, "still", -7.2, 0.8, 0.0, move q)
+    for i in 0..3u32 { ball(mut c, WHITE, 8.6, 1.9, i.to_f32() * 4.6 - 4.6, 1.7, 1.7, 1.7, 2)
+        cy(mut c, STEEL, 8.6, 0.25, i.to_f32() * 4.6 - 4.6, 0.9, 0.7, 0.6, 10) }
+    done(mut s, mut g, n2, move c)
+    let r = bin()
+    cy(mut r, WHITE, 0.0, 2.4, 0.0, 1.9, 1.9, 11.0, 20)
+    r.m[ORANGE].push_mesh(bloodshot.Mesh3D.lathe_profile([bloodshot.profile3d(1.9, 13.4), bloodshot.profile3d(1.75, 15.2), bloodshot.profile3d(1.2, 17.2), bloodshot.profile3d(0.4, 18.8), bloodshot.profile3d(0.0, 19.2)], bloodshot.LatheOptions { segments: 20, crease_deg: 60.0 }), bloodshot.Transform3D {})
+    cy(mut r, ORANGE, 0.0, 5.0, 0.0, 1.94, 1.94, 0.7, 20)
+    cy(mut r, COAL, 0.0, 1.3, 0.0, 1.5, 1.2, 1.2, 16)
+    cy(mut r, FIRE, 0.0, 1.2, 0.0, 1.2, 1.0, 0.2, 14)
+    for i in 0..4u32 {
+        let a = i.to_f32() * 1.5708 + 0.785
+        tip(mut r, ORANGE, a.cos() * 2.6, 3.0, a.sin() * 2.6, 2.2, 3.4, 0.22, 0.0, 0.0 - a, 0.0)
+    }
+    rod(mut r, COAL, 0.0, 11.0, 1.7, 0.0, 11.0, 2.0, 0.8, 0.8, 16)
+    rod(mut r, AQUA, 0.0, 11.0, 1.95, 0.0, 11.0, 2.04, 0.6, 0.6, 16)
+    send(mut s, mut g, n2, "rocket", 0.0, 0.7, 0.0, move r)
+
+    let n3 = "control"
+    let d = bin()
+    slab(mut d, 19.0, 15.0)
+    hall(mut d, 0.0, -1.0, 16.0, 3.4, 10.4, CREAM, TEAL)
+    bx(mut d, COAL, 0.0, 3.8, -1.6, 12.0, 3.2, 7.4, 0.3)
+    bx(mut d, AQUA, 0.0, 4.6, 2.12, 10.6, 1.5, 0.16, 0.04)
+    bx(mut d, ORANGE, 0.0, 7.0, -1.6, 12.4, 0.5, 7.8, 0.14)
+    windows(mut d, -3.6, 1.7, 4.22, 4, 2.0, 1.4, 1.0)
+    door3(mut d, 4.6, 4.25, 2.4, 2.2)
+    cy(mut d, STEEL, 5.4, 7.4, -3.4, 0.16, 0.1, 4.6, 6)
+    ball(mut d, FIRE, 5.4, 12.1, -3.4, 0.22, 0.22, 0.22, 1)
+    done(mut s, mut g, n3, move d)
+    let e = bin()
+    rod(mut e, WHITE, 0.0, 0.4, 0.6, 0.0, 1.2, 1.5, 0.3, 2.3, 20)
+    rod(mut e, COAL, 0.0, -0.6, 0.0, 0.0, 0.6, 0.7, 0.34, 0.24, 8)
+    rod(mut e, ORANGE, 0.0, 1.0, 1.3, 0.0, 2.2, 2.7, 0.07, 0.05, 5)
+    send(mut s, mut g, n3, "slow", -3.0, 8.2, -1.6, move e)
+}
+
+priv fn odd_physics(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    let n = "gravloom"
+    let b = bin()
+    slab(mut b, 15.0, 15.0)
+    for i in 0..4u32 {
+        let a = i.to_f32() * 1.5708 + 0.785
+        rod(mut b, COAL, a.cos() * 6.4, 0.25, a.sin() * 6.4, a.cos() * 4.4, 15.0, a.sin() * 4.4, 0.8, 0.3, 6)
+        ball(mut b, FIRE, a.cos() * 4.4, 15.2, a.sin() * 4.4, 0.5, 0.5, 0.5, 1)
+    }
+    cy(mut b, WHITE, 0.0, 0.25, 0.0, 3.6, 3.0, 1.6, 6)
+    done(mut s, mut g, n, move b)
+    for i in 0..3u32 {
+        let r = bin()
+        let t = bloodshot.Transform3D {}.rotated_about(v(1.0, 0.0, 0.0), i.to_f32() * 1.05)
+        r.m[[GOLD, WHITE, FIRE][i.to_u64()]].push_mesh(bloodshot.mesh_torus(3.6 - i.to_f32() * 0.8, 0.2, 36, 7), t)
+        send(mut s, mut g, n, if i == 1 { "slow" } else { "spin" }, 0.0, 8.0, 0.0, move r)
+    }
+    let c = bin()
+    stone(mut c, COAL, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0)
+    send(mut s, mut g, n, "float", 0.0, 8.0, 0.0, move c)
+
+    let n2 = "starforge"
+    let d = bin()
+    slab(mut d, 19.0, 19.0)
+    for i in 0..6u32 {
+        let a = i.to_f32() * 1.0472
+        rod(mut d, IRON, a.cos() * 8.4, 0.25, a.sin() * 8.4, a.cos() * 7.6, 11.0, a.sin() * 7.6, 1.0, 0.8, 7)
+        rod(mut d, IRON, a.cos() * 7.6, 11.0, a.sin() * 7.6, a.cos() * 3.4, 21.0, a.sin() * 3.4, 0.8, 0.5, 7)
+        rod(mut d, FIRE, a.cos() * 6.9, 11.0, a.sin() * 6.9, a.cos() * 5.4, 11.0, a.sin() * 5.4, 0.5, 0.16, 7)
+    }
+    ring(mut d, GOLD, 0.0, 21.0, 0.0, 3.6, 0.6, 30, 8)
+    cy(mut d, COAL, 0.0, 0.25, 0.0, 6.0, 4.4, 1.8, 18)
+    cy(mut d, FIRE, 0.0, 2.0, 0.0, 3.4, 3.4, 0.16, 18)
+    done(mut s, mut g, n2, move d)
+    let e = bin()
+    ball(mut e, LAMP, 0.0, 0.0, 0.0, 3.4, 3.4, 3.4, 3)
+    send(mut s, mut g, n2, "float", 0.0, 11.0, 0.0, move e)
+    let f = bin()
+    let t2 = bloodshot.Transform3D {}.rotated_about(v(1.0, 0.0, 0.0), 0.4)
+    f.m[FIRE].push_mesh(bloodshot.mesh_torus(4.6, 0.12, 44, 5), t2)
+    send(mut s, mut g, n2, "spin", 0.0, 11.0, 0.0, move f)
+
+    let n3 = "rift"
+    let h = bin()
+    slab(mut h, 19.0, 19.0)
+    for i in 0..9u32 {
+        let a = i.to_f32() * 0.698 - 1.2
+        tip(mut h, if i % 2 == 0 { COAL } else { WHITE }, a.cos() * 8.0, 10.6 + a.sin() * 8.0, 0.0, 2.2, 4.6, 3.0, 0.0, 0.0, a)
+    }
+    for f2 in [-1.0f32, 1.0f32] { bx(mut h, COAL, f2 * 6.4, 0.25, 0.0, 3.0, 5.0, 5.0, 0.3) }
+    done(mut s, mut g, n3, move h)
+    let k = bin()
+    k.m[AQUA].push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2), at(0.0, 0.0, 0.0).scaled(4.4, 6.0, 0.24))
+    k.m[RUBBER].push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2), at(0.0, 0.0, 0.0).scaled(3.6, 5.2, 0.4))
+    send(mut s, mut g, n3, "float", 0.0, 10.6, 0.0, move k)
+    let m = bin()
+    for i in 0..7u32 { jewel(mut m, VOIDY, (i.to_f32() * 0.9).cos() * 6.0, (i.to_f32() * 0.9).sin() * 6.0, 1.4, 0.3, 1.2, i.to_f32(), 0.0) }
+    send(mut s, mut g, n3, "spin_z", 0.0, 10.6, 0.0, move m)
+
+    let n4 = "repress"
+    let p = bin()
+    slab(mut p, 19.0, 15.0)
+    for f3 in [-1.0f32, 1.0f32] {
+        bx(mut p, WHITE, f3 * 6.6, 0.25, 0.0, 3.0, 15.0, 6.0, 0.4)
+        bx(mut p, AQUA, f3 * 5.06, 2.0, 0.0, 0.1, 11.0, 0.5, 0.02)
+    }
+    bx(mut p, WHITE, 0.0, 14.4, 0.0, 16.4, 2.6, 7.0, 0.5)
+    bx(mut p, GOLD, 0.0, 13.9, 0.0, 12.0, 0.5, 6.0, 0.1)
+    bx(mut p, COAL, 0.0, 0.25, 0.0, 8.6, 2.2, 6.4, 0.2)
+    bx(mut p, AQUA, 0.0, 2.44, 0.0, 6.0, 0.1, 4.4, 0.0)
+    done(mut s, mut g, n4, move p)
+    let q = bin()
+    cy(mut q, GOLD, 0.0, 0.0, 0.0, 1.5, 1.5, 6.0, 14)
+    bx(mut q, COAL, 0.0, -1.6, 0.0, 7.0, 1.8, 5.2, 0.2)
+    bx(mut q, AQUA, 0.0, -1.7, 0.0, 6.0, 0.12, 4.4, 0.0)
+    send(mut s, mut g, n4, "piston", 0.0, 8.0, 0.0, move q)
+}
+
+priv fn commons(mut s: Studio, mut g: bloodshot.Geometry3D) {
+    let n = "plaza"
+    let b = bin()
+    slab(mut b, 15.0, 15.0)
+    cy(mut b, WHITE, 0.0, 0.25, 0.0, 5.6, 5.6, 0.12, 28)
+    ring(mut b, AQUA, 0.0, 0.38, 0.0, 4.4, 0.09, 36, 4)
+    cy(mut b, ORANGE, 0.0, 0.3, 0.0, 1.3, 0.9, 1.2, 14)
+    cy(mut b, STEEL, 0.0, 1.5, 0.0, 0.22, 0.18, 3.0, 8)
+    ball(mut b, LAMP, 0.0, 4.9, 0.0, 0.7, 0.7, 0.7, 2)
+    for i in 0..6u32 {
+        let a = i.to_f32() * 1.0472 + 0.5
+        tip(mut b, WOOD, a.cos() * 5.0, 0.75, a.sin() * 5.0, 0.7, 0.14, 2.4, 0.0, 0.0 - a, 0.0)
+        tip(mut b, COAL, a.cos() * 5.0, 0.5, a.sin() * 5.0, 0.5, 0.5, 0.3, 0.0, 0.0 - a, 0.0)
+        cy(mut b, CREAM, (a + 0.52).cos() * 5.9, 0.25, (a + 0.52).sin() * 5.9, 0.3, 0.26, 1.7, 9)
+        ball(mut b, AQUA, (a + 0.52).cos() * 5.9, 2.05, (a + 0.52).sin() * 5.9, 0.2, 0.2, 0.2, 1)
+    }
+    for i in 0..4u32 { let a = i.to_f32() * 1.5708 + 0.785
+        cy(mut b, WOOD, a.cos() * 8.6, 0.25, a.sin() * 8.6, 0.8, 0.9, 0.7, 10)
+        ball(mut b, LEAF, a.cos() * 8.6, 1.9, a.sin() * 8.6, 1.1, 1.3, 1.1, 1)
+    }
+    done(mut s, mut g, n, move b)
+    let w = bin()
+    for i in 0..3u32 {
+        let a = i.to_f32() * 2.0944
+        tip(mut w, ORANGE, a.cos() * 1.7, 0.0, a.sin() * 1.7, 2.8, 0.12, 1.5, 0.2, 0.0 - a, 0.0)
+    }
+    send(mut s, mut g, n, "slow", 0.0, 4.0, 0.0, move w)
+
+    let n2 = "cafe"
+    let c = bin()
+    slab(mut c, 11.0, 11.0)
+    hall(mut c, 0.0, -2.2, 8.8, 3.2, 5.2, CREAM, RED)
+    windows(mut c, -1.8, 1.3, 0.42, 2, 2.2, 1.7, 1.5)
+    door3(mut c, 2.9, 0.45, 1.4, 2.1)
+    for i in 0..6u32 { tip(mut c, if i % 2 == 0 { RED } else { WHITE }, i.to_f32() * 1.4 - 3.5, 3.1, 1.3, 1.4, 0.1, 2.0, 0.35, 0.0, 0.0) }
+    // An oil can the size of a car.
+    cy(mut c, COPPER, -2.0, 3.6, -2.4, 1.5, 1.5, 1.7, 16)
+    cy(mut c, COPPER, -2.0, 5.3, -2.4, 1.5, 0.4, 0.8, 16)
+    rod(mut c, COPPER, -2.0, 5.9, -2.4, 0.6, 7.0, -2.4, 0.2, 0.08, 8)
+    ball(mut c, LAMP, 0.7, 6.8, -2.4, 0.16, 0.24, 0.16, 1)
+    for i in 0..2u32 {
+        let x = i.to_f32() * 4.4 - 2.4
+        cy(mut c, STEEL, x, 0.25, 3.6, 0.09, 0.09, 1.0, 6)
+        cy(mut c, WOOD, x, 1.2, 3.6, 0.85, 0.85, 0.1, 14)
+        for f in [-1.0f32, 1.0f32] { cy(mut c, RED, x + f * 1.25, 0.25, 3.6, 0.36, 0.36, 0.7, 10) }
+    }
+    done(mut s, mut g, n2, move c)
+
+    let n3 = "statue"
+    let d = bin()
+    slab(mut d, 11.0, 11.0)
+    for i in 0..3u32 { bx(mut d, STONE, 0.0, 0.25 + i.to_f32() * 0.9, 0.0, 7.0 - i.to_f32() * 1.2, 0.9, 7.0 - i.to_f32() * 1.2, 0.08) }
+    bx(mut d, GOLD, 0.0, 1.2, 2.95, 2.4, 0.7, 0.1, 0.02)
+    // The first bot, holding up one gear.
+    for f in [-1.0f32, 1.0f32] {
+        bx(mut d, COPPER, f * 0.9, 2.95, 0.2, 1.1, 0.7, 1.7, 0.16)
+        cy(mut d, COPPER, f * 0.9, 3.6, 0.0, 0.36, 0.34, 1.6, 9)
+        rod(mut d, COPPER, f * 1.6, 7.4, 0.0, f * 2.3, if f > 0.0 { 9.6 } else { 5.7 }, 0.3, 0.36, 0.3, 8)
+    }
+    bx(mut d, COPPER, 0.0, 5.0, 0.0, 2.9, 2.6, 2.2, 0.36)
+    bx(mut d, COPPER, 0.0, 7.9, 0.0, 3.1, 2.4, 2.5, 0.5)
+    bx(mut d, COAL, 0.0, 8.5, 1.2, 2.4, 1.2, 0.2, 0.1)
+    for f in [-1.0f32, 1.0f32] { rod(mut d, LAMP, f * 0.56, 9.1, 1.28, f * 0.56, 9.1, 1.4, 0.32, 0.3, 12) }
+    rod(mut d, COPPER, 1.2, 10.2, 0.0, 1.5, 12.2, -0.2, 0.09, 0.06, 6)
+    ball(mut d, LAMP, 1.52, 12.4, -0.2, 0.26, 0.26, 0.26, 1)
+    done(mut s, mut g, n3, move d)
+    let e = bin()
+    gearwheel(mut e, GOLD, 1.0, 0.18, 10)
+    send(mut s, mut g, n3, "spin_z", 2.4, 10.9, 0.4, move e)
+}

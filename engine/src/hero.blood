@@ -1,0 +1,490 @@
+/// You. A fixed-step character controller over an editable heightfield and a
+/// city of climbable boxes, plus the loose scrap you pick up by hand.
+namespace otm
+
+pub const LOOT: u64 = 320
+
+@repr(C)
+pub struct Hero {
+    x: f32
+    y: f32
+    z: f32
+    vx: f32
+    vy: f32
+    vz: f32
+    face: f32
+    pitch: f32
+    roll: f32
+    phase: f32
+    squash: f32
+    mode: u32
+    air: f32
+    jumps: u32
+    grip: f32
+    hook: u32
+    hook_x: f32
+    hook_y: f32
+    hook_z: f32
+    swing: f32
+    rng: u32
+    near_kind: u32
+    near_id: u32
+    near_d: f32
+    pack_n: f32
+    pack_cap: f32
+    ev_jump: u32
+    ev_land: u32
+    ev_pick: u32
+    ev_hit: u32
+    ev_hook: u32
+    ev_drop: u32
+    ev_done: u32
+    hard: f32
+    speed: f32
+    wet: f32
+    dig_res: u32
+    walked: f64
+    picked: f64
+    pack: [f32; 32]
+    loot_x: [f32; 320]
+    loot_y: [f32; 320]
+    loot_z: [f32; 320]
+    loot_t: [f32; 320]
+}
+
+pub const H_WALK: u32 = 0
+pub const H_AIR: u32 = 1
+pub const H_CLIMB: u32 = 2
+pub const H_SLIDE: u32 = 3
+pub const H_FLY: u32 = 4
+pub const H_HOOK: u32 = 5
+pub const H_SWIM: u32 = 6
+
+@repr(C)
+pub struct Input {
+    mx: f32
+    mz: f32
+    up: f32
+    sprint: u32
+    jump: u32
+    hold: u32
+    act: u32
+    slide: u32
+    fly: u32
+    hook: u32
+    ax: f32
+    ay: f32
+    az: f32
+    still: u32
+}
+
+priv fn strew(mut h: Hero, l: Land, i: u64, first: bool) {
+    // A trail of bits leads from the cradle to the first heap, then outward.
+    if first && i < 46 {
+        let t = i.to_f32() / 46.0
+        let a = roll(mut h.rng) * TAU
+        let r = 2.0 + t * 7.0 + roll(mut h.rng) * 4.0
+        h.loot_x[i] = l.dep_x[0] * t * 0.9 + a.cos() * r
+        h.loot_z[i] = 13.0 + (l.dep_z[0] - 13.0) * t * 0.9 + a.sin() * r
+        if len2(h.loot_x[i], h.loot_z[i]) < 12.0 { h.loot_z[i] = 14.0 + roll(mut h.rng) * 8.0 }
+    } else {
+        let k = (roll(mut h.rng) * 28.0).to_u32().to_u64() % 28
+        let a = roll(mut h.rng) * TAU
+        let r = 7.0 + roll(mut h.rng) * 24.0
+        h.loot_x[i] = limit(l.dep_x[k] + a.cos() * r, -300.0, 300.0)
+        h.loot_z[i] = limit(l.dep_z[k] + a.sin() * r, -300.0, 300.0)
+    }
+    h.loot_y[i] = ground(l, h.loot_x[i], h.loot_z[i])
+    h.loot_t[i] = 0.0
+}
+
+pub fn begin_hero(mut h: Hero, l: Land, seed: u32) {
+    h.x = 0.0
+    h.z = 15.0
+    h.y = ground(l, h.x, h.z)
+    h.vx = 0.0
+    h.vy = 0.0
+    h.vz = 0.0
+    h.face = 0.0
+    h.mode = H_WALK
+    h.squash = 1.0
+    h.hook = 0
+    h.grip = 1.0
+    h.rng = seed
+    h.pack_n = 0.0
+    h.walked = 0.0
+    h.picked = 0.0
+    for i in 0..32u64 { h.pack[i] = 0.0 }
+    for i in 0..LOOT { strew(mut h, l, i, true) }
+}
+
+/// Pour the backpack into the shared stock.
+pub fn empty_pack(mut h: Hero, mut c: Colony) -> bool {
+    if h.pack_n < 0.5 { return false }
+    for r in 0..RES_N {
+        if h.pack[r] > 0.0 {
+            c.inbox[r] += h.pack[r].to_f64()
+            h.pack[r] = 0.0
+        }
+    }
+    h.pack_n = 0.0
+    h.ev_drop += 1
+    true
+}
+
+@inline priv fn solid_top(t: Town, i: u64) -> f32 { t.y[i] + t.h[i] * 0.62 * hi(0.05, t.prog[i]) }
+/// Tall thin structures only fill the middle of their plot.
+@inline priv fn slim(t: Town, i: u64) -> f32 {
+    let k = t.kind[i].to_u64()
+    if k == B_MAST || k == B_WIND { 0.45 } else if k == B_STATUE || k == B_SPIRE { 0.7 } else { 0.94 }
+}
+
+/// Push out of walls. Returns the wall index + 1 being touched, if any.
+priv fn walls(mut h: Hero, t: Town) -> u32 {
+    let hit: u32 = 0
+    let r: f32 = 0.5
+    for i in 0..t.n.to_u64() {
+        let dx = h.x - t.x[i]
+        let dz = h.z - t.z[i]
+        let s = slim(t, i)
+        let w = t.w[i] * s + r
+        let d = t.d[i] * s + r
+        if dx.abs() >= w || dz.abs() >= d || h.y >= solid_top(t, i) - 0.25 || h.y < t.y[i] - 6.0 { continue }
+        if t.prog[i] < 0.12 { continue }
+        let px = w - dx.abs()
+        let pz = d - dz.abs()
+        if px < pz { h.x += if dx > 0.0 { px } else { 0.0 - px } } else { h.z += if dz > 0.0 { pz } else { 0.0 - pz } }
+        hit = i.to_u32() + 1
+    }
+    hit
+}
+
+/// The surface under a point: ground or the roof you are above.
+pub fn footing(t: Town, l: Land, x: f32, y: f32, z: f32) -> f32 {
+    let g = ground(l, x, z)
+    for i in 0..t.n.to_u64() {
+        let s = slim(t, i)
+        if (x - t.x[i]).abs() < t.w[i] * s + 0.3 && (z - t.z[i]).abs() < t.d[i] * s + 0.3 {
+            let top = solid_top(t, i)
+            if y > top - 0.8 { g = hi(g, top) }
+        }
+    }
+    g
+}
+
+/// First solid thing along a ray, up to reach metres. Returns distance or -1.
+pub fn cast(t: Town, l: Land, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32) -> f32 { probe(t, l, x, y, z, ax, ay, az, reach, false) }
+/// The same for cameras: open lattices do not count, nor does a wall you are already inside.
+pub fn see(t: Town, l: Land, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32) -> f32 { probe(t, l, x, y, z, ax, ay, az, reach, true) }
+priv fn probe(t: Town, l: Land, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32, soft: bool) -> f32 {
+    // Only buildings whose plot the ray's shadow can cross.
+    let list: [u16; 128] = [0u16; 128]
+    let n: u64 = 0
+    let x0 = lo(x, x + ax * reach)
+    let x1 = hi(x, x + ax * reach)
+    let z0 = lo(z, z + az * reach)
+    let z1 = hi(z, z + az * reach)
+    for i in 0..t.n.to_u64() {
+        if n >= 128 { break }
+        let s = slim(t, i)
+        if t.x[i] + t.w[i] < x0 || t.x[i] - t.w[i] > x1 || t.z[i] + t.d[i] < z0 || t.z[i] - t.d[i] > z1 { continue }
+        if soft && (s < 0.5 || (x - t.x[i]).abs() < t.w[i] * s && (z - t.z[i]).abs() < t.d[i] * s && y < solid_top(t, i)) { continue }
+        list[n] = i.to_u16()
+        n += 1
+    }
+    let d: f32 = 1.0
+    while d < reach {
+        let px = x + ax * d
+        let py = y + ay * d
+        let pz = z + az * d
+        if py < ground(l, px, pz) { return d }
+        for k in 0..n {
+            let i = list[k].to_u64()
+            let s = slim(t, i)
+            if (px - t.x[i]).abs() < t.w[i] * s && (pz - t.z[i]).abs() < t.d[i] * s && py < solid_top(t, i) + 0.2 && py > t.y[i] - 3.0 { return d }
+        }
+        d += 0.45 + d * 0.004
+    }
+    -1.0
+}
+
+pub fn step_hero(mut h: Hero, i: Input, mut c: Colony, mut t: Town, mut l: Land, dt: f32) {
+    let zip = c.stat[S_HERO].f().to_f32()
+    let hop = 1.0 + (zip - 1.0) * 0.5
+    let wish = lo(1.0, len2(i.mx, i.mz))
+    let base: f32 = if i.sprint > 0 { 13.2 } else { 7.2 }
+    let top = base * zip * wish
+    let floor_y = footing(t, l, h.x, h.y, h.z)
+    let grounded = h.mode == H_WALK || h.mode == H_SLIDE
+    h.squash += (1.0 - h.squash) * chase(11.0, dt)
+    h.swing = hi(0.0, h.swing - dt)
+    h.wet = hi(0.0, h.wet - dt)
+    if wish > 0.05 { h.face += turn(h.face, i.mx.atan2(i.mz)) * chase(if grounded { 13.0 } else { 6.0 }, dt) }
+
+    if i.fly > 0 && has(c, F_FLIGHT) {
+        h.mode = if h.mode == H_FLY { H_AIR } else { H_FLY }
+        h.ev_jump += 1
+        h.vy = hi(h.vy, 9.0)
+    }
+    if i.hook > 0 && has(c, F_GRAPPLE) {
+        if h.mode == H_HOOK { h.mode = H_AIR } else {
+            let d = cast(t, l, h.x, h.y + 1.3, h.z, i.ax, i.ay, i.az, 85.0)
+            if d > 3.0 {
+                h.hook_x = h.x + i.ax * d
+                h.hook_y = h.y + 1.3 + i.ay * d
+                h.hook_z = h.z + i.az * d
+                h.mode = H_HOOK
+                h.hook = 1
+                h.air = 0.0
+                h.ev_hook += 1
+            }
+        }
+    }
+    if h.mode != H_HOOK { h.hook = 0 }
+
+    if h.mode == H_FLY {
+        let v = (if i.sprint > 0 { 62.0f32 } else { 27.0f32 }) * (0.7 + 0.3 * zip)
+        let k = chase(3.2, dt)
+        h.vx += (i.mx * v - h.vx) * k
+        h.vz += (i.mz * v - h.vz) * k
+        h.vy += (i.up * v * 0.6 - h.vy) * chase(4.5, dt)
+        h.pitch += (len2(h.vx, h.vz) * 0.013 - h.pitch) * chase(5.0, dt)
+        if h.y < floor_y + 0.25 && i.up <= 0.0 && h.vy < 0.5 && len2(h.vx, h.vz) < 12.0 { h.mode = H_WALK }
+    } else if h.mode == H_HOOK {
+        let dx = h.hook_x - h.x
+        let dy = h.hook_y - h.y - 0.6
+        let dz = h.hook_z - h.z
+        let d = hi(0.1, (dx * dx + dy * dy + dz * dz).sqrt())
+        h.air += dt
+        let pull: f32 = 92.0
+        h.vx += dx / d * pull * dt + i.mx * 12.0 * dt
+        h.vy += dy / d * pull * dt - 9.0 * dt
+        h.vz += dz / d * pull * dt + i.mz * 12.0 * dt
+        let v = (h.vx * h.vx + h.vy * h.vy + h.vz * h.vz).sqrt()
+        if v > 36.0 {
+            h.vx *= 36.0 / v
+            h.vy *= 36.0 / v
+            h.vz *= 36.0 / v
+        }
+        if d < 2.6 || h.air > 3.4 || i.jump > 0 {
+            h.mode = H_AIR
+            h.vy = hi(h.vy, 8.5)
+            h.jumps = 0
+        }
+    } else if h.mode == H_CLIMB {
+        h.grip = hi(0.0, h.grip - dt * 0.34)
+        h.vy = if h.grip > 0.0 { 5.4 * hop } else { -1.6 }
+        h.vx = i.mx * 2.0
+        h.vz = i.mz * 2.0
+        h.phase += dt * 5.0
+        if i.jump > 0 {
+            h.mode = H_AIR
+            h.vx = 0.0 - i.mx * 8.0
+            h.vz = 0.0 - i.mz * 8.0
+            h.vy = 9.0 * hop
+            h.ev_jump += 1
+        }
+    } else {
+        let hold = h.mode == H_SLIDE
+        let k = chase(if !grounded { 2.4 } else if hold { 0.7 } else if wish > 0.05 { 9.0 } else { 12.0 }, dt)
+        h.vx += (i.mx * base * zip - h.vx) * k * (if hold { 0.35f32 } else { 1.0f32 })
+        h.vz += (i.mz * base * zip - h.vz) * k * (if hold { 0.35f32 } else { 1.0f32 })
+        if grounded {
+            // Gravity helps on the way down and argues on the way up.
+            let sx = ground(l, h.x - 0.8, h.z) - ground(l, h.x + 0.8, h.z)
+            let sz = ground(l, h.x, h.z - 0.8) - ground(l, h.x, h.z + 0.8)
+            let steep = len2(sx, sz) / 1.6
+            let g: f32 = if hold { 17.0 } else if steep > 1.25 { 20.0 } else { 0.0 }
+            h.vx += sx * g * dt
+            h.vz += sz * g * dt
+            h.air = 0.0
+            h.jumps = 0
+            h.grip = lo(1.0, h.grip + dt * 1.6)
+            if i.slide > 0 && len2(h.vx, h.vz) > 6.0 {
+                if h.mode == H_WALK {
+                    h.vx *= 1.25
+                    h.vz *= 1.25
+                    h.ev_land += 1
+                }
+                h.mode = H_SLIDE
+            } else { h.mode = H_WALK }
+        } else {
+            h.air += dt
+            let fall: f32 = if h.vy > 0.0 && i.hold > 0 { 21.0 } else { 34.0 }
+            h.vy -= fall * dt
+            if i.hold > 0 && h.vy < -2.4 && has(c, F_HOVER) { h.vy += (-2.4 - h.vy) * chase(9.0, dt) }
+        }
+        if i.jump > 0 {
+            if h.air < 0.13 && h.jumps == 0 {
+                h.vy = 11.4 * hop
+                h.jumps = 1
+                h.mode = H_AIR
+                h.air = 0.14
+                h.squash = 1.28
+                h.ev_jump += 1
+            } else if h.jumps < 2 && has(c, F_DOUBLEJUMP) {
+                h.vy = 11.0 * hop
+                h.jumps = 2
+                h.squash = 1.22
+                h.ev_jump += 1
+            }
+        }
+        h.pitch += (len2(h.vx, h.vz) * 0.018 - h.pitch) * chase(8.0, dt)
+    }
+
+    let px = h.x
+    let pz = h.z
+    h.x += h.vx * dt
+    h.y += h.vy * dt
+    h.z += h.vz * dt
+    let wall = walls(mut h, t)
+    if wall > 0 && h.mode != H_FLY && h.mode != H_HOOK {
+        let push = i.mx * (h.x - px - h.vx * dt) + i.mz * (h.z - pz - h.vz * dt)
+        if push < -0.001 && wish > 0.3 && h.grip > 0.02 && (h.mode == H_AIR || i.hold > 0) && h.mode != H_CLIMB { h.mode = H_CLIMB }
+    }
+    if h.mode == H_CLIMB && wall == 0 {
+        // Over the lip.
+        h.mode = H_AIR
+        h.vy = 5.6
+        h.vx = i.mx * 6.0
+        h.vz = i.mz * 6.0
+        h.squash = 1.12
+    }
+    let under = footing(t, l, h.x, h.y, h.z)
+    if h.mode == H_WALK || h.mode == H_SLIDE {
+        if h.y - under > 0.7 {
+            h.mode = H_AIR
+            h.air = 0.0
+            h.vy = lo(0.0, (h.y - under) * -2.0)
+        } else {
+            h.y = under
+            h.vy = 0.0
+        }
+    } else if h.y <= under {
+        h.hard = 0.0 - h.vy
+        h.y = under
+        if h.mode != H_FLY {
+            if h.hard > 5.0 {
+                h.ev_land += 1
+                h.squash = limit(1.0 - h.hard * 0.021, 0.55, 1.0)
+            }
+            if h.mode != H_CLIMB || h.vy < 0.0 { h.mode = H_WALK }
+        }
+        h.vy = hi(0.0, h.vy)
+    }
+    if h.y < WATER - 0.55 && h.mode != H_FLY {
+        h.vy += (WATER - 0.55 - h.y) * 26.0 * dt - h.vy * 3.0 * dt
+        h.y = hi(h.y, WATER - 3.0)
+        h.vx *= 1.0 - 1.9 * dt
+        h.vz *= 1.0 - 1.9 * dt
+        h.wet = 0.3
+        h.jumps = 0
+        h.air = 0.0
+        h.mode = H_AIR
+    }
+    h.speed = len2(h.vx, h.vz)
+    if h.mode == H_WALK { h.phase += h.speed * dt }
+    h.walked += (h.speed * dt).to_f64()
+    h.roll += (limit(turn(h.face, h.vx.atan2(h.vz)) * h.speed * 0.02, -0.4, 0.4) - h.roll) * chase(6.0, dt)
+
+    gather(mut h, mut c, t, l, dt)
+    reach(mut h, i, mut c, mut t, mut l, dt)
+}
+
+priv fn stow(mut h: Hero, r: u64, n: f32) -> f32 {
+    let room = lo(n, h.pack_cap - h.pack_n)
+    if room <= 0.0 { return 0.0 }
+    h.pack[r] += room
+    h.pack_n += room
+    h.picked += room.to_f64()
+    room
+}
+
+priv fn gather(mut h: Hero, mut c: Colony, t: Town, l: Land, dt: f32) {
+    // A piece under a building can never be reached, so it turns up elsewhere.
+    for _ in 0..4u64 {
+        let q = (roll(mut h.rng) * 319.9).to_u32().to_u64()
+        if h.loot_t[q] <= 0.0 && t.occ[cell_index(h.loot_x[q], h.loot_z[q]).to_u64()] == 1 { strew(mut h, l, q, false) }
+    }
+    let k = c.stat[S_PACK].f().to_f32()
+    h.pack_cap = 24.0 * k
+    let pull = 2.2 + 0.7 * k.ln()
+    for i in 0..LOOT {
+        if h.loot_t[i] > 0.0 {
+            h.loot_t[i] -= dt
+            if h.loot_t[i] <= 0.0 { strew(mut h, l, i, false) }
+            continue
+        }
+        let dx = h.x - h.loot_x[i]
+        let dy = h.y + 0.6 - h.loot_y[i]
+        let dz = h.z - h.loot_z[i]
+        let d = (dx * dx + dy * dy + dz * dz).sqrt()
+        if d > pull || h.pack_n >= h.pack_cap - 0.01 { continue }
+        if d < 0.8 {
+            let _ = stow(mut h, R_SCRAP, k * 2.0)
+            h.loot_t[i] = 26.0 + roll(mut h.rng) * 30.0
+            h.ev_pick += 1
+            continue
+        }
+        let v = lo(1.0, dt * (5.0 + (pull - d) * 7.0) / d)
+        h.loot_x[i] += dx * v
+        h.loot_y[i] += dy * v
+        h.loot_z[i] += dz * v
+    }
+}
+
+/// What the action button would do here. Kinds: 1 raise a building, 2 dig a
+/// deposit, 3 look at a building, 4 a site, 5 the cradle.
+priv fn reach(mut h: Hero, i: Input, mut c: Colony, mut t: Town, mut l: Land, dt: f32) {
+    h.near_kind = 0
+    h.near_d = 99.0
+    if at_home(h.x, h.z) {
+        for b in 0..t.n.to_u64() {
+            let d = len2(hi(0.0, (h.x - t.x[b]).abs() - t.w[b]), hi(0.0, (h.z - t.z[b]).abs() - t.d[b]))
+            let raw = t.prog[b] < 1.0
+            if d < (if raw { 6.0f32 } else { 2.6f32 }) && (raw && h.near_kind != 1 || d < h.near_d && (h.near_kind != 1 || raw)) {
+                h.near_kind = if raw { 1 } else if b == 0 { 5 } else { 3 }
+                h.near_id = b.to_u32()
+                h.near_d = d
+            }
+            let kind = t.kind[b].to_u64()
+            if d < 7.0 && !raw && (kind == B_CORE || kind == B_DEPOT) { let _ = empty_pack(mut h, mut c) }
+        }
+        if h.near_kind != 1 {
+            for d in 0..DEPOSITS {
+                let q = len2(h.x - l.dep_x[d], h.z - l.dep_z[d])
+                if q < 9.5 {
+                    h.near_kind = 2
+                    h.near_id = d.to_u32()
+                    h.near_d = q
+                }
+            }
+        }
+    } else {
+        for s in 0..SITES {
+            let q = len2(h.x - l.site_x[s], h.z - l.site_z[s])
+            if q < 24.0 {
+                h.near_kind = 4
+                h.near_id = s.to_u32()
+                h.near_d = q
+            }
+        }
+    }
+    if i.act == 0 || h.swing > 0.0 { return }
+    let id = h.near_id.to_u64()
+    if h.near_kind == 1 {
+        h.swing = 0.26
+        h.ev_hit += 1
+        h.dig_res = 99
+        if lend_hand(mut c, mut t, h.near_id, 0.26) { h.ev_done += 1 }
+        return
+    }
+    if h.near_kind == 2 {
+        h.swing = 0.34
+        let r = l.dep_res[id].to_u64()
+        h.dig_res = r.to_u32()
+        h.ev_hit += 1
+        if stow(mut h, r, c.stat[S_PACK].f().to_f32()) > 0.0 { h.ev_pick += 1 }
+        l.dep_dug[id] += 1.0
+    }
+}

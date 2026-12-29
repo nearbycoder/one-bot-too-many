@@ -1,0 +1,816 @@
+/// The civilization as numbers. This is the only place resources are created
+/// or destroyed. Robots you can see report deliveries here; robots you cannot
+/// are the same formula without the walking.
+namespace otm
+
+pub const WORLDS: u64 = 12
+
+@repr(C)
+pub struct Colony {
+    version: u32
+    dirty: u32
+    phys: u32
+    live: u32
+    seed: u32
+    luck: u32
+    time: f64
+    played: f64
+    stock: [Num; 32]
+    gain: [Num; 32]
+    spend: [Num; 32]
+    total: [Num; 32]
+    inbox: [f64; 32]
+    store: Num
+    pop: Num
+    cap: Num
+    births: Num
+    born: Num
+    nursery: f64
+    share: [f64; 12]
+    crew: [Num; 12]
+    built: [f64; 64]
+    queued: [f64; 64]
+    run: [f64; 64]
+    rank: [f64; 128]
+    perk: [f64; 16]
+    feature: [u32; 64]
+    stat: [Num; 32]
+    boost: [f64; 32]
+    mark: f64
+    era: f64
+    made: Num
+    used: Num
+    grid: f64
+    charge: Num
+    flow_need: Num
+    flow_cap: Num
+    flow: f64
+    trip: [f64; 32]
+    dig: [f64; 32]
+    want: [f64; 32]
+    keep: [f64; 32]
+    breed: f64
+    morale: f64
+    raise: Num
+    green: f64
+    bloom: Num
+    doctrine: f64
+    rule: [f64; 32]
+    mega_stage: [f64; 16]
+    mega_work: [Num; 16]
+    mega_on: [f64; 16]
+    site: [f64; 36]
+    survey: f64
+    world_pop: [Num; 12]
+    world_seed: [u32; 12]
+    world_res: [u32; 12]
+    echoes: Num
+    runs: f64
+    peak: Num
+    short: u32
+    pad: u32
+    hands: f64
+    mode: f64
+    design: [f64; 32]
+    regard: [f64; 4]
+    ev_kind: [f64; 3]
+    ev_left: [f64; 3]
+    ev_next: f64
+    ev_count: f64
+    deal_give: [f64; 3]
+    deal_get: [f64; 3]
+    deal_pay: [Num; 3]
+    deal_win: [Num; 3]
+    deal_left: [f64; 3]
+    spree: f64
+    claimed: f64
+    found: f64
+    crowd: f64
+    ideas: Num
+}
+
+@inline priv fn bld(i: u64, k: u64) -> f64 { BLD[i * BLD_STRIDE + k] }
+@inline priv fn tec(i: u64, k: u64) -> f64 { TECH[i * TECH_STRIDE + k] }
+@inline pub fn has(c: Colony, f: u64) -> bool { c.feature[f] > 0 }
+@inline priv fn cap01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+pub const BASE_SPEED: f64 = 3.4
+pub const LOAD_TIME: f64 = 2.6
+pub const DROP_TIME: f64 = 0.9
+pub const BASE_LOAD: f64 = 2.0
+pub const INSIGHT: f64 = 0.44
+pub const CROWDING: f64 = -0.4
+
+/// Metres per second on foot, as the economy sees it.
+pub fn pace(c: Colony) -> f64 { c.stat[S_SPEED].f() * BASE_SPEED * (0.75 + 0.25 * c.grid) * (1.0 + c.morale * 0.4) }
+
+/// Work multiplier shared by every robot.
+priv fn vigour(c: Colony) -> Num { c.stat[S_ALL].by((0.3 + 0.7 * c.grid) * (1.0 + c.morale) * c.crowd) }
+
+/// Past a few thousand, robots queue for the same heaps and doors. Each one
+/// adds a little less than the last.
+priv fn crowding(pop: Num) -> f64 {
+    if pop.log() <= 3.4771 { return 1.0 }
+    power(10.0, (pop.log() - 3.4771) * CROWDING).f()
+}
+
+/// What one robot brings home from one trip.
+pub fn haulage(c: Colony, r: u64) -> Num {
+    let k = if r == R_SCRAP { S_SCAV } else { S_MINE }
+    c.stat[S_CARGO].mul(c.stat[k]).mul(c.stat[S_ALL]).by(if r == R_SCRAP { BASE_LOAD * 1.55 } else { BASE_LOAD })
+}
+
+/// Seconds for one full round trip to a raw resource.
+pub fn round_trip(c: Colony, r: u64) -> f64 {
+    let d = if c.trip[r] < 4.0 { 60.0 } else { c.trip[r] }
+    let v = if remote(r) { 13.0 * c.stat[S_COURIER].f() * (1.0 + c.built[B_PORT] * 0.35) } else { pace(c) }
+    2.0 * d / v + LOAD_TIME + DROP_TIME
+}
+pub fn remote(r: u64) -> bool { r == R_CRYSTAL || r == R_BIOMASS || r == R_ICE || r == R_RELIC || r == R_GRAVITON }
+priv fn minable(c: Colony, r: u64) -> bool {
+    if r == R_ORE || r == R_COPPER { return true }
+    if r == R_CARBON || r == R_SILICON { return c.era >= 2.0 }
+    remote(r) && c.dig[r] >= 0.0 && c.trip[r] > 0.0
+}
+
+/// Rebuild every multiplier from ranks, perks, megastructures and era.
+pub fn restat(mut c: Colony) {
+    for i in 0..STAT_N { c.stat[i] = ONE }
+    for i in 0..64u64 { c.feature[i] = 0 }
+    c.mark = 0.0
+    c.era = 0.0
+    for i in 0..TECH_N {
+        let n = c.rank[i]
+        if n < 1.0 { continue }
+        for g in 0..4u64 {
+            let s = tec(i, 9 + g * 2)
+            if s >= 0.0 { c.stat[s.to_u64()] = c.stat[s.to_u64()].mul(power(tec(i, 10 + g * 2), n)) }
+        }
+        for u in 0..2u64 {
+            let f = tec(i, 17 + u)
+            if f >= 0.0 { c.feature[f.to_u64()] = 1 }
+        }
+        c.mark += tec(i, 21)
+    }
+    let gain: f64 = 1.0
+    for m in 0..=c.mark.to_u64() { gain *= MARK[m * MARK_STRIDE] }
+    c.stat[S_ALL] = c.stat[S_ALL].by(gain)
+    for i in 0..PERK_N {
+        let s = PERK[i * PERK_STRIDE + 3]
+        if c.perk[i] > 0.0 && s >= 0.0 { c.stat[s.to_u64()] = c.stat[s.to_u64()].mul(power(PERK[i * PERK_STRIDE + 4], c.perk[i])) }
+    }
+    if c.perk[P_WINGS] > 0.0 {
+        c.feature[F_HOVER] = 1
+        c.feature[F_GRAPPLE] = 1
+        c.feature[F_FLIGHT] = 1
+        c.feature[F_DOUBLEJUMP] = 1
+    }
+    if c.perk[P_HABIT] > 0.0 { c.feature[F_DIRECTIVES] = 1 }
+    for i in 0..MEGA_N {
+        let done = c.mega_stage[i] / MEGA[i * MEGA_STRIDE + 1]
+        for g in 0..2u64 {
+            let s = MEGA[i * MEGA_STRIDE + 10 + g * 2]
+            if s >= 0.0 && done > 0.0 { c.stat[s.to_u64()] = c.stat[s.to_u64()].mul(power(MEGA[i * MEGA_STRIDE + 11 + g * 2], done)) }
+        }
+    }
+    // Echoes keep a little of every previous civilization.
+    c.stat[S_ALL] = c.stat[S_ALL].mul(ONE.add(c.echoes.by(0.05)))
+    // Other worlds pull their weight.
+    let kin: f64 = 0.0
+    for i in 0..WORLDS { if c.world_pop[i].m > 0.0 { kin += c.world_pop[i].log() } }
+    c.stat[S_ALL] = c.stat[S_ALL].by(1.0 + kin * 0.06)
+    if c.doctrine == 1.0 { c.stat[S_PROCESS] = c.stat[S_PROCESS].by(2.5) }
+    if c.doctrine == 2.0 { c.stat[S_ALL] = c.stat[S_ALL].by(1.0 + c.green * 2.0) }
+    // Events, robot designs and friendships are all just multipliers.
+    for i in 0..STAT_N { if i != S_BOTCOST && i != S_COST { c.stat[i] = c.stat[i].by(c.boost[i] * c.design[i]) } }
+    c.stat[S_BOTCOST] = c.stat[S_BOTCOST].by(c.design[S_BOTCOST])
+    for i in 0..3u64 {
+        let k = TRIBE[i * TRIBE_STRIDE].to_u64()
+        c.stat[k] = c.stat[k].by(1.0 + c.regard[i] * 0.05)
+    }
+    if c.mode == 2.0 { c.stat[S_DRAIN] = c.stat[S_DRAIN].by(2.0) }
+    if c.mode == 4.0 { c.stat[S_STORAGE] = power(10.0, 60.0) }
+    if has(c, F_ERA_1) { c.era = 1.0 }
+    if has(c, F_ERA_2) { c.era = 2.0 }
+    if has(c, F_ERA_3) { c.era = 3.0 }
+    if has(c, F_ERA_4) { c.era = 4.0 }
+    if has(c, F_ERA_5) { c.era = 5.0 }
+    if has(c, F_ERA_6) { c.era = 6.0 }
+    if has(c, F_ERA_7) { c.era = 7.0 }
+    let points: f64 = 0.0
+    for i in 0..BLD_N { if bld(i, 30) == G_MORALE.to_f64() { points += c.built[i] * bld(i, 31) } }
+    c.morale = points / (points + 90.0)
+    c.store = c.stat[S_STORAGE].by(400.0 + c.built[B_DEPOT] * 900.0)
+    let mast = c.built[B_MAST]
+    c.cap = c.stat[S_SIGNAL].by(14.0 + mast * bld(B_MAST, 31) * (1.0 + mast * 0.03))
+    c.dirty = 0
+}
+
+pub fn role_open(c: Colony, j: u64) -> bool {
+    let t = ROLE_TECH[j]
+    t < 0.0 || c.rank[t.to_u64()] > 0.0
+}
+
+/// Split the population by share. Whole robots while they can be counted.
+pub fn muster(mut c: Colony) {
+    let sum: f64 = 0.0
+    for j in 0..ROLE_N { if role_open(c, j) { sum += c.share[j] } }
+    if sum <= 0.0 {
+        for j in 0..ROLE_N { c.crew[j] = ZERO }
+        c.crew[J_SCAVENGER] = c.pop
+        return
+    }
+    if c.pop.e >= 7.0 {
+        for j in 0..ROLE_N { c.crew[j] = if role_open(c, j) { c.pop.by(c.share[j] / sum) } else { ZERO } }
+        return
+    }
+    let n = c.pop.n()
+    let left = n
+    let carry: f64 = 0.0
+    for j in 0..ROLE_N {
+        if !role_open(c, j) {
+            c.crew[j] = ZERO
+            continue
+        }
+        // Rounding error rolls into the next role, so the total is exact.
+        carry += n * c.share[j] / sum
+        let k = (carry + 0.5).floor()
+        carry -= k
+        let give = if k > left { left } else { k }
+        c.crew[j] = big(give)
+        left -= give
+    }
+    if left > 0.0 { c.crew[J_SCAVENGER] = c.crew[J_SCAVENGER].add(big(left)) }
+}
+
+priv fn gain(mut c: Colony, r: u64, n: Num) {
+    if n.m <= 0.0 { return }
+    if r == R_DATA {
+        c.ideas = c.ideas.add(n)
+        return
+    }
+    let room = n.least(c.store.less(c.stock[r]))
+    c.stock[r] = c.stock[r].add(room)
+    c.total[r] = c.total[r].add(n)
+    c.gain[r] = c.gain[r].add(n)
+}
+priv fn take(mut c: Colony, r: u64, n: Num) {
+    c.stock[r] = c.stock[r].less(n)
+    c.spend[r] = c.spend[r].add(n)
+}
+/// Stock a process may draw on, after the player's reserve.
+priv fn spare(c: Colony, r: u64) -> Num { c.stock[r].less(c.store.by(c.keep[r])) }
+
+/// Share miners across deposits. An explicit want wins; otherwise the emptiest
+/// shelf gets the most hands.
+priv fn aim_miners(mut c: Colony) {
+    let sum: f64 = 0.0
+    let w: [f64; 32] = [0.0; 32]
+    let asked = false
+    for r in 0..RES_N { if minable(c, r) && c.want[r] > 0.0 { asked = true } }
+    for r in 0..RES_N {
+        if r == R_SCRAP || r == R_DATA || !minable(c, r) { continue }
+        let full = c.stock[r].share(c.store)
+        w[r] = if asked { c.want[r] } else { (1.02 - full) * (1.02 - full) * (if r == R_ORE { 1.6 } else { 1.0 }) }
+        sum += w[r]
+    }
+    for r in 0..RES_N { if c.dig[r] >= 0.0 { c.dig[r] = if sum > 0.0 { w[r] / sum } else { 0.0 } } }
+}
+
+/// One step of the whole economy. dt in seconds; safe from 1/60 to minutes.
+pub fn tick(mut c: Colony, dt: f64) {
+    if c.dirty > 0 { restat(mut c) }
+    muster(mut c)
+    c.crowd = crowding(c.pop)
+    let keep_rate = 1.0 - (0.0 - dt / 2.5).exp()
+    let was_gain: [Num; 32] = c.gain
+    let was_spend: [Num; 32] = c.spend
+    for r in 0..32u64 {
+        c.gain[r] = ZERO
+        c.spend[r] = ZERO
+    }
+    c.time += dt
+
+    // Power.
+    let made = ZERO
+    for i in 0..BLD_N { if bld(i, 6) > 0.0 && i != B_BURNER { made = made.add(big(c.built[i] * bld(i, 6))) } }
+    let fuel = big(c.built[B_BURNER] * bld(B_BURNER, 7) * dt)
+    let lit = fuel.share(spare(c, R_SCRAP))
+    lit = if fuel.m > 0.0 { cap01(spare(c, R_SCRAP).share(fuel)) } else { 0.0 }
+    take(mut c, R_SCRAP, fuel.by(lit))
+    c.run[B_BURNER] = lit
+    made = made.add(big(c.built[B_BURNER] * bld(B_BURNER, 6) * lit)).mul(c.stat[S_POWER])
+    let used = c.pop.by(0.09 * (1.0 + c.mark * 0.35))
+    for i in 0..BLD_N { if bld(i, 6) < 0.0 { used = used.add(big(c.built[i] * (0.0 - bld(i, 6)) * (0.25 + 0.75 * c.run[i]))) } }
+    used = used.mul(c.stat[S_DRAIN])
+    let bank = c.stat[S_POWER].by(c.built[B_BANK] * bld(B_BANK, 31))
+    let met = made.share(used)
+    if made.gt(used) { c.charge = c.charge.add(made.less(used).by(dt)).least(bank) }
+    else if c.charge.m > 0.0 {
+        let gap = used.less(made).by(dt)
+        let pull = gap.least(c.charge)
+        c.charge = c.charge.less(pull)
+        met = made.add(pull.by(1.0 / dt)).share(used)
+    }
+    c.made = made
+    c.used = used
+    c.grid += (met - c.grid) * (1.0 - (0.0 - dt * 1.5).exp())
+    let zeal = vigour(c)
+
+    // Raw materials. While the crowd is small every sack is carried by a robot
+    // you can follow, and arrives through the inbox.
+    aim_miners(mut c)
+    let hand: f64 = if c.phys > 0 { 0.0 } else { dt }
+    let effort = (0.3 + 0.7 * c.grid) * (1.0 + c.morale) * c.crowd
+    if hand > 0.0 {
+        gain(mut c, R_SCRAP, c.crew[J_SCAVENGER].mul(haulage(c, R_SCRAP)).by(effort * hand / round_trip(c, R_SCRAP)))
+    }
+    for r in 0..RES_N {
+        if c.inbox[r] > 0.0 {
+            gain(mut c, r, big(c.inbox[r]))
+            c.inbox[r] = 0.0
+        }
+        if c.dig[r] > 0.0 && (hand > 0.0 || remote(r)) {
+            gain(mut c, r, c.crew[J_MINER].mul(haulage(c, r)).by(effort * c.dig[r] * dt / round_trip(c, r)))
+        }
+    }
+
+    // Transport. Everything a machine touches has to be moved by someone.
+    let rate_all: [Num; 64] = [ZERO; 64]
+    let engineers = c.crew[J_ENGINEER].f()
+    let machines: f64 = 0.0
+    for i in 0..BLD_N { if bld(i, 7) > 0.0 { machines += c.built[i] } }
+    let tune = 1.0 + 1.5 * engineers / (engineers + machines * 2.0 + 1.0)
+    for i in 0..BLD_N {
+        if bld(i, 7) <= 0.0 || c.built[i] <= 0.0 || i == B_BURNER { continue }
+        let g = bld(i, 8).to_u64()
+        let kind = if g == S_LAUNCH || g == S_TERRA || g == S_RESEARCH { c.stat[g] } else { c.stat[g].mul(c.stat[S_PROCESS]) }
+        rate_all[i] = kind.by(c.built[i] * bld(i, 7) * tune * (0.2 + 0.8 * c.grid))
+    }
+    let moving = ZERO
+    for i in 0..BLD_N {
+        if rate_all[i].m <= 0.0 { continue }
+        let units: f64 = 0.0
+        for k in 0..3u64 { units += bld(i, 19 + k * 2) }
+        if bld(i, 24) != R_DATA.to_f64() { units += bld(i, 25) + bld(i, 27) + bld(i, 29) }
+        moving = moving.add(rate_all[i].by(units * (if c.run[i] < 0.05 { 0.05 } else { c.run[i] })))
+    }
+    c.flow_need = moving
+    c.flow_cap = big(5.0)
+        .add(c.crew[J_HAULER].mul(c.stat[S_HAUL]).mul(c.stat[S_CARGO]).mul(zeal).by(0.22))
+        .add(big(c.built[B_BELT] * bld(B_BELT, 31) + c.built[B_RAIL] * bld(B_RAIL, 31)).mul(c.stat[S_BELT]).mul(c.stat[S_PROCESS]))
+    c.flow = c.flow_cap.share(moving)
+
+    // Machines, in dependency order. Each may draw a bounded slice of stock so
+    // that one hungry line cannot starve the rest.
+    let slice = 1.0 - (0.0 - dt * 0.6).exp()
+    for i in 0..BLD_N {
+        if rate_all[i].m <= 0.0 {
+            if bld(i, 7) > 0.0 && i != B_BURNER { c.run[i] = 0.0 }
+            continue
+        }
+        let full = rate_all[i].by(dt * c.flow)
+        let n = full
+        for k in 0..3u64 {
+            let r = bld(i, 18 + k * 2)
+            if r < 0.0 { continue }
+            n = n.least(spare(c, r.to_u64()).by(slice / bld(i, 19 + k * 2)))
+        }
+        for k in 0..3u64 {
+            let r = bld(i, 24 + k * 2)
+            if r < 0.0 || r == R_DATA.to_f64() || k > 0 { continue }
+            n = n.least(c.store.less(c.stock[r.to_u64()]).by(1.0 / bld(i, 25 + k * 2)))
+        }
+        for k in 0..3u64 {
+            let r = bld(i, 18 + k * 2)
+            if r >= 0.0 { take(mut c, r.to_u64(), n.by(bld(i, 19 + k * 2))) }
+        }
+        for k in 0..3u64 {
+            let r = bld(i, 24 + k * 2)
+            if r >= 0.0 { gain(mut c, r.to_u64(), n.by(bld(i, 25 + k * 2))) }
+        }
+        let busy = n.share(rate_all[i].by(dt))
+        c.run[i] += (busy - c.run[i]) * (1.0 - (0.0 - dt).exp())
+    }
+
+    // Curiosity.
+    gain(mut c, R_DATA, c.crew[J_RESEARCHER].mul(c.stat[S_RESEARCH]).mul(zeal.pow(0.7)).by(0.02 * dt))
+
+    // The easy questions go first: past a steady trickle, each tenfold rise in
+    // effort is worth a little less than tenfold Data.
+    let idea = c.ideas.by(1.0 / dt)
+    if idea.gt(big(8.0)) { idea = idea.by(0.125).pow(INSIGHT).by(8.0) }
+    let known = idea.by(dt)
+    c.ideas = ZERO
+    c.stock[R_DATA] = c.stock[R_DATA].add(known)
+    c.total[R_DATA] = c.total[R_DATA].add(known)
+    c.gain[R_DATA] = c.gain[R_DATA].add(known)
+
+    breed(mut c, dt)
+
+    // Hands available to raise buildings.
+    c.raise = c.stat[S_BUILD].by((1.0 + c.built[B_SHED] * bld(B_SHED, 31)) * (0.4 + 0.6 * c.grid))
+        .add(c.crew[J_BUILDER].mul(c.stat[S_BUILD]).mul(zeal).by(0.3))
+
+    // Living things.
+    let tend = c.crew[J_GARDENER].mul(zeal).by(0.02).add(big(c.built[B_SPIRE] * bld(B_SPIRE, 31))).mul(c.stat[S_TERRA])
+    if has(c, F_ERA_4) || c.crew[J_GARDENER].m > 0.0 {
+        c.bloom = c.bloom.add(tend.by(dt))
+        c.green = cap01((c.bloom.add(ONE).log() - 2.0) / 9.0)
+        if c.doctrine == 2.0 { c.dirty = 1 }
+    }
+
+    // Scouts chart the unknown, one site at a time.
+    if c.crew[J_SCOUT].m > 0.0 {
+        let s = c.crew[J_SCOUT].mul(c.stat[S_SCOUT]).by(0.004)
+        c.survey += dt * s.div(s.add(big(1.0))).f() * 0.05
+    }
+
+    raise_megas(mut c, zeal, dt)
+    grow_worlds(mut c, dt)
+
+    if c.pop.gt(c.peak) { c.peak = c.pop }
+    for r in 0..32u64 {
+        c.gain[r] = was_gain[r].by(1.0 - keep_rate).add(c.gain[r].by(keep_rate / dt))
+        c.spend[r] = was_spend[r].by(1.0 - keep_rate).add(c.spend[r].by(keep_rate / dt))
+    }
+    c.short = bottleneck(c)
+}
+
+pub fn robot_cost(c: Colony, k: u64) -> (u64, Num) {
+    let m = c.mark.to_u64() * MARK_STRIDE
+    let r = MARK[m + 1 + k * 2]
+    if r < 0.0 { return (99, ZERO) }
+    (r.to_u64(), c.stat[S_BOTCOST].by(MARK[m + 2 + k * 2]))
+}
+
+/// How many robots the stock could pay for right now.
+pub fn affordable(c: Colony) -> Num {
+    let n = Num { m: 9.0, e: 9000.0 }
+    for k in 0..4u64 {
+        let (r, a) = robot_cost(c, k)
+        if r < 32 { n = n.least(spare(c, r).div(a)) }
+    }
+    n
+}
+
+priv fn breed(mut c: Colony, dt: f64) {
+    let pull = c.stat[S_FAB].by((c.built[B_CRADLE] * bld(B_CRADLE, 31)) * (0.2 + 0.8 * c.grid))
+        .add(c.crew[J_FABRICATOR].mul(c.stat[S_FAB]).by(0.007 * (0.3 + 0.7 * c.grid)))
+        .by(1.0 + c.morale)
+    c.births = big(0.0)
+    if pull.m <= 0.0 || c.breed <= 0.0 { return }
+    let room = c.cap.less(c.pop)
+    if room.m <= 0.0 { return }
+    let n = pull.by(dt).least(room)
+    // Replication never takes more than a set slice of what is on the shelf.
+    n = n.least(affordable(c).by(1.0 - (0.0 - dt * c.breed).exp()))
+    if n.m <= 0.0 { return }
+    for k in 0..4u64 {
+        let (r, a) = robot_cost(c, k)
+        if r < 32 { take(mut c, r, a.mul(n)) }
+    }
+    c.births = n.by(1.0 / dt)
+    if c.pop.e >= 7.0 {
+        c.pop = c.pop.add(n)
+        c.born = c.born.add(n)
+        return
+    }
+    c.nursery += n.f()
+    let whole = c.nursery.floor()
+    if whole > 0.0 {
+        c.nursery -= whole
+        c.pop = c.pop.add(big(whole)).least(big(c.cap.n()).most(c.pop))
+        c.born = c.born.add(big(whole))
+    }
+}
+
+/// Build one robot by hand. Works anywhere, ignores the signal cap by one.
+pub fn conceive(mut c: Colony) -> bool {
+    if c.pop.ge(c.cap) || !affordable(c).ge(ONE) { return false }
+    for k in 0..4u64 {
+        let (r, a) = robot_cost(c, k)
+        if r < 32 { take(mut c, r, a) }
+    }
+    c.pop = c.pop.add(ONE)
+    c.born = c.born.add(ONE)
+    true
+}
+
+pub fn building_cost(c: Colony, i: u64, k: u64) -> Num {
+    let a = bld(i, 11 + k * 2)
+    if bld(i, 10 + k * 2) < 0.0 { return ZERO }
+    power(bld(i, 4), c.built[i] + c.queued[i]).mul(c.stat[S_COST]).by(a)
+}
+pub fn tech_cost(c: Colony, i: u64, k: u64) -> Num {
+    if tec(i, 3 + k * 2) < 0.0 || c.mode == 4.0 { return ZERO }
+    power(tec(i, 1), c.rank[i]).by(tec(i, 4 + k * 2))
+}
+pub fn can_build(c: Colony, i: u64) -> bool {
+    if i == 0 || i >= BLD_N || bld(i, 0) > c.era { return false }
+    for k in 0..4u64 {
+        let r = bld(i, 10 + k * 2)
+        if r >= 0.0 && !c.stock[r.to_u64()].ge(building_cost(c, i, k)) { return false }
+    }
+    true
+}
+pub fn pay_building(mut c: Colony, i: u64) -> bool {
+    if !can_build(c, i) { return false }
+    for k in 0..4u64 {
+        let r = bld(i, 10 + k * 2)
+        if r >= 0.0 { take(mut c, r.to_u64(), building_cost(c, i, k)) }
+    }
+    c.queued[i] += 1.0
+    true
+}
+pub fn finish_building(mut c: Colony, i: u64) {
+    if c.queued[i] > 0.0 { c.queued[i] -= 1.0 }
+    c.built[i] += 1.0
+    c.dirty = 1
+}
+pub fn tech_open(c: Colony, i: u64) -> bool {
+    for k in 0..2u64 {
+        let q = tec(i, 19 + k)
+        if q >= 0.0 && c.rank[q.to_u64()] < 1.0 { return false }
+    }
+    c.rank[i] < tec(i, 2)
+}
+pub fn learn(mut c: Colony, i: u64) -> bool {
+    if i >= TECH_N || !tech_open(c, i) { return false }
+    for k in 0..3u64 {
+        let r = tec(i, 3 + k * 2)
+        if r >= 0.0 && !c.stock[r.to_u64()].ge(tech_cost(c, i, k)) { return false }
+    }
+    for k in 0..3u64 {
+        let r = tec(i, 3 + k * 2)
+        if r >= 0.0 { take(mut c, r.to_u64(), tech_cost(c, i, k)) }
+    }
+    c.rank[i] += 1.0
+    restat(mut c)
+    true
+}
+
+pub fn mega_cost(c: Colony, i: u64, k: u64) -> Num {
+    let b = i * MEGA_STRIDE
+    if MEGA[b + 4 + k * 2] < 0.0 { return ZERO }
+    power(MEGA[b + 2], c.mega_stage[i]).by(MEGA[b + 5 + k * 2])
+}
+pub fn start_mega(mut c: Colony, i: u64) -> bool {
+    let b = i * MEGA_STRIDE
+    if i >= MEGA_N || !has(c, F_MEGA) || MEGA[b] > c.era || c.mega_on[i] > 0.0 || c.mega_stage[i] >= MEGA[b + 1] { return false }
+    for k in 0..3u64 {
+        let r = MEGA[b + 4 + k * 2]
+        if r >= 0.0 && !c.stock[r.to_u64()].ge(mega_cost(c, i, k)) { return false }
+    }
+    for k in 0..3u64 {
+        let r = MEGA[b + 4 + k * 2]
+        if r >= 0.0 { take(mut c, r.to_u64(), mega_cost(c, i, k)) }
+    }
+    c.mega_on[i] = 1.0
+    true
+}
+pub fn mega_goal(c: Colony, i: u64) -> Num { power(MEGA[i * MEGA_STRIDE + 2], c.mega_stage[i]).by(MEGA[i * MEGA_STRIDE + 3]) }
+priv fn raise_megas(mut c: Colony, zeal: Num, dt: f64) {
+    let open: f64 = 0.0
+    for i in 0..MEGA_N { open += c.mega_on[i] }
+    if open <= 0.0 { return }
+    let work = c.crew[J_CONSTRUCTOR].mul(zeal).mul(c.stat[S_MEGA]).add(c.raise.by(0.1)).by(dt / open)
+    for i in 0..MEGA_N {
+        if c.mega_on[i] <= 0.0 { continue }
+        c.mega_work[i] = c.mega_work[i].add(work)
+        if c.mega_work[i].ge(mega_goal(c, i)) {
+            c.mega_work[i] = ZERO
+            c.mega_on[i] = 0.0
+            c.mega_stage[i] += 1.0
+            c.dirty = 1
+        }
+    }
+}
+
+const WORLD_RES: [u64; 12] = [R_ORE, R_SILICON, R_COPPER, R_ICE, R_CARBON, R_CRYSTAL, R_BIOMASS, R_GRAVITON, R_RELIC, R_ICE, R_CRYSTAL, R_GRAVITON]
+pub fn world_cost(c: Colony, i: u64) -> Num {
+    let _c = c.era
+    power(9.0, i.to_f64()).by(60.0)
+}
+pub fn found_world(mut c: Colony, i: u64) -> bool {
+    if i >= WORLDS || !has(c, F_COLONIES) || c.built[B_CONTROL] < 1.0 || c.world_pop[i].m > 0.0 { return false }
+    if i > 0 && c.world_pop[i - 1].m <= 0.0 { return false }
+    if !c.stock[R_FRAME].ge(world_cost(c, i)) { return false }
+    take(mut c, R_FRAME, world_cost(c, i))
+    c.world_pop[i] = big(100.0)
+    c.world_seed[i] = hash1(c.seed + 977 * (i + 1).to_u32())
+    c.world_res[i] = WORLD_RES[i].to_u32()
+    c.dirty = 1
+    true
+}
+pub fn world_cap(c: Colony, i: u64) -> Num { c.stat[S_COLONY].mul(power(40.0, i.to_f64())).by(2e7 * (1.0 + c.built[B_CONTROL])) }
+priv fn grow_worlds(mut c: Colony, dt: f64) {
+    if !has(c, F_COLONIES) { return }
+    for i in 0..WORLDS {
+        let p = c.world_pop[i]
+        if p.m <= 0.0 { continue }
+        let full = world_cap(c, i)
+        let room = 1.0 - p.share(full)
+        let g = 0.004 * (1.0 + c.stat[S_COLONY].log()) * room * dt
+        c.world_pop[i] = p.by(if g > 3.0 { 20.0 } else { g.exp() }).least(full)
+        gain(mut c, c.world_res[i].to_u64(), p.mul(c.stat[S_MINE]).by(0.0008 * dt))
+        if p.log().floor() != c.world_pop[i].log().floor() { c.dirty = 1 }
+    }
+}
+
+/// The one thing most worth fixing, for the interface and the Directives.
+/// 0 nothing, 1 power, 2 transport, 3 signal, 4 storage, 5 robot parts.
+pub fn bottleneck(c: Colony) -> u32 {
+    if c.grid < 0.86 { return 1 }
+    if c.flow < 0.86 && c.flow_need.gt(big(8.0)) { return 2 }
+    if c.pop.ge(c.cap.by(0.985)) { return 3 }
+    let full: u32 = 0
+    for r in 0..R_DATA { if c.stock[r].ge(c.store.by(0.985)) { full += 1 } }
+    if full >= 3 { return 4 }
+    if c.built[B_CRADLE] > 0.0 && c.breed > 0.0 && affordable(c).share(ONE) < 1.0 { return 5 }
+    0
+}
+
+/// What a Singularity would leave behind.
+pub fn echo_yield(c: Colony) -> Num {
+    if c.pop.log() < 15.0 { return ZERO }
+    let worlds: f64 = 0.0
+    for i in 0..WORLDS { if c.world_pop[i].m > 0.0 { worlds += 1.0 } }
+    power(1.32, (c.pop.log() - 15.0) * 2.0).by(4.0 + worlds)
+}
+pub fn buy_perk(mut c: Colony, i: u64) -> bool {
+    if i >= PERK_N { return false }
+    let b = i * PERK_STRIDE
+    if c.perk[i] >= PERK[b + 2] { return false }
+    let price = power(PERK[b + 1], c.perk[i]).by(PERK[b]).f().ceil()
+    if !c.echoes.ge(big(price)) { return false }
+    c.echoes = c.echoes.less(big(price))
+    c.perk[i] += 1.0
+    restat(mut c)
+    true
+}
+
+/// Start, or start again. Perks, Echoes, records and preferences survive.
+pub fn begin_colony(mut c: Colony, seed: u32) {
+    let echo = c.echoes
+    let runs = c.runs
+    let peak = c.peak
+    let perk: [f64; 16] = c.perk
+    let played = c.played
+    c.version = 1
+    c.seed = seed
+    c.phys = 1
+    c.time = 0.0
+    c.played = played
+    for i in 0..32u64 {
+        c.stock[i] = ZERO
+        c.gain[i] = ZERO
+        c.spend[i] = ZERO
+        c.total[i] = ZERO
+        c.inbox[i] = 0.0
+        c.trip[i] = 0.0
+        c.dig[i] = 0.0
+        c.want[i] = 0.0
+        c.keep[i] = 0.0
+        c.rule[i] = 0.0
+        c.boost[i] = 1.0
+        c.design[i] = 1.0
+    }
+    for i in 0..3u64 {
+        c.ev_kind[i] = -1.0
+        c.ev_left[i] = 0.0
+        c.regard[i] = 0.0
+        c.deal_left[i] = 0.0
+    }
+    c.ev_next = 210.0
+    c.claimed = 0.0
+    c.found = 0.0
+    for i in 0..64u64 {
+        c.built[i] = 0.0
+        c.queued[i] = 0.0
+        c.run[i] = 0.0
+    }
+    for i in 0..128u64 { c.rank[i] = 0.0 }
+    for i in 0..16u64 {
+        c.mega_stage[i] = 0.0
+        c.mega_work[i] = ZERO
+        c.mega_on[i] = 0.0
+        c.perk[i] = perk[i]
+    }
+    for i in 0..36u64 { c.site[i] = 0.0 }
+    for i in 0..WORLDS { c.world_pop[i] = ZERO }
+    let share: [f64; 12] = [30.0, 24.0, 14.0, 8.0, 8.0, 5.0, 8.0, 3.0, 4.0, 8.0, 4.0, 0.0]
+    for i in 0..12u64 { c.share[i] = share[i] }
+    c.echoes = echo
+    c.runs = runs
+    c.peak = peak
+    c.built[B_CORE] = 1.0
+    c.pop = big(if perk[P_LITTER] > 0.0 { power(2.0, perk[P_LITTER]).f() } else { 0.0 })
+    c.born = c.pop
+    c.nursery = 0.0
+    c.charge = ZERO
+    c.grid = 1.0
+    c.flow = 1.0
+    c.breed = 0.12
+    c.green = if perk[P_GARDEN] > 0.0 { 0.5 } else { 0.0 }
+    c.bloom = if perk[P_GARDEN] > 0.0 { power(10.0, 6.5) } else { ZERO }
+    c.doctrine = 0.0
+    c.survey = 0.0
+    c.crowd = 1.0
+    c.births = ZERO
+    c.raise = ONE
+    restat(mut c)
+}
+pub fn collapse(mut c: Colony, seed: u32) -> bool {
+    if !has(c, F_SINGULARITY) || echo_yield(c).m <= 0.0 { return false }
+    c.echoes = c.echoes.add(echo_yield(c))
+    c.runs += 1.0
+    begin_colony(mut c, seed)
+    true
+}
+
+/// A blank civilization. begin_colony gives it a beginning.
+pub fn zero_colony() -> Colony {
+    Colony {
+        version: 0,
+        dirty: 0,
+        phys: 0,
+        live: 0,
+        seed: 0,
+        luck: 0,
+        time: 0.0,
+        played: 0.0,
+        stock: [ZERO; 32],
+        gain: [ZERO; 32],
+        spend: [ZERO; 32],
+        total: [ZERO; 32],
+        inbox: [0.0f64; 32],
+        store: ZERO,
+        pop: ZERO,
+        cap: ZERO,
+        births: ZERO,
+        born: ZERO,
+        nursery: 0.0,
+        share: [0.0f64; 12],
+        crew: [ZERO; 12],
+        built: [0.0f64; 64],
+        queued: [0.0f64; 64],
+        run: [0.0f64; 64],
+        rank: [0.0f64; 128],
+        perk: [0.0f64; 16],
+        feature: [0u32; 64],
+        stat: [ZERO; 32],
+        boost: [0.0f64; 32],
+        mark: 0.0,
+        era: 0.0,
+        made: ZERO,
+        used: ZERO,
+        grid: 0.0,
+        charge: ZERO,
+        flow_need: ZERO,
+        flow_cap: ZERO,
+        flow: 0.0,
+        trip: [0.0f64; 32],
+        dig: [0.0f64; 32],
+        want: [0.0f64; 32],
+        keep: [0.0f64; 32],
+        breed: 0.0,
+        morale: 0.0,
+        raise: ZERO,
+        green: 0.0,
+        bloom: ZERO,
+        doctrine: 0.0,
+        rule: [0.0f64; 32],
+        mega_stage: [0.0f64; 16],
+        mega_work: [ZERO; 16],
+        mega_on: [0.0f64; 16],
+        site: [0.0f64; 36],
+        survey: 0.0,
+        world_pop: [ZERO; 12],
+        world_seed: [0u32; 12],
+        world_res: [0u32; 12],
+        echoes: ZERO,
+        runs: 0.0,
+        peak: ZERO,
+        short: 0,
+        pad: 0,
+        hands: 0.0,
+        mode: 0.0,
+        design: [0.0f64; 32],
+        regard: [0.0f64; 4],
+        ev_kind: [0.0f64; 3],
+        ev_left: [0.0f64; 3],
+        ev_next: 0.0,
+        ev_count: 0.0,
+        deal_give: [0.0f64; 3],
+        deal_get: [0.0f64; 3],
+        deal_pay: [ZERO; 3],
+        deal_win: [ZERO; 3],
+        deal_left: [0.0f64; 3],
+        spree: 0.0,
+        claimed: 0.0,
+        found: 0.0,
+        crowd: 0.0,
+        ideas: ZERO,
+    }
+}

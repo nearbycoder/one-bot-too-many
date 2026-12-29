@@ -1,0 +1,163 @@
+/// ONE BOT TOO MANY. Every robot, building, prop and megastructure in the game.
+/// A part is named mesh/material/animation and mounted at its pivot, so the
+/// packer needs nothing but the glTF scene to rebuild and animate it.
+namespace bloodshot.onebot
+
+priv struct Part { name: str, id: bloodshot.MeshId, color: bloodshot.V3, mount: bloodshot.Transform3D, glow: f32 }
+pub struct Studio { priv parts: Vec<Part> = [] }
+
+priv const CREAM: u64 = 0
+priv const ORANGE: u64 = 1
+priv const TEAL: u64 = 2
+priv const COAL: u64 = 3
+priv const STEEL: u64 = 4
+priv const RUST: u64 = 5
+priv const YELLOW: u64 = 6
+priv const LAMP: u64 = 7
+priv const AQUA: u64 = 8
+priv const GLASS: u64 = 9
+priv const RUBBER: u64 = 10
+priv const TINT: u64 = 11
+priv const CARGO: u64 = 12
+priv const WOOD: u64 = 13
+priv const LEAF: u64 = 14
+priv const ROCK: u64 = 15
+priv const WHITE: u64 = 16
+priv const RED: u64 = 17
+priv const STONE: u64 = 18
+priv const COPPER: u64 = 19
+priv const FIRE: u64 = 20
+priv const ICE: u64 = 21
+priv const GEM: u64 = 22
+priv const GOLD: u64 = 23
+priv const SAND: u64 = 24
+priv const IRON: u64 = 25
+priv const MOSS: u64 = 26
+priv const EYE: u64 = 27
+priv const PANEL: u64 = 28
+priv const VOIDY: u64 = 29
+priv const MATS: u64 = 30
+
+priv const NAMES: [str; 30] = [
+    "paint", "paint", "paint", "matte", "metal", "metal", "paint", "glow", "glow", "glass",
+    "matte", "tint", "cargo", "matte", "leaf", "rock", "paint", "paint", "rock", "metal",
+    "glow", "ice", "glow", "metal", "rock", "metal", "leaf", "eye", "panel", "glow",
+]
+priv const PAINTS: [u8; 90] = [
+    232, 220, 194, 255, 112, 26, 26, 134, 128, 44, 48, 54, 158, 166, 170,
+    142, 78, 48, 244, 186, 52, 255, 206, 128, 86, 232, 216, 120, 180, 190,
+    27, 29, 33, 255, 255, 255, 255, 255, 255, 126, 86, 58, 92, 156, 62,
+    146, 122, 104, 242, 240, 232, 206, 62, 46, 166, 158, 144, 208, 118, 66,
+    255, 96, 22, 186, 226, 246, 104, 222, 230, 232, 184, 76, 214, 178, 124,
+    84, 90, 98, 70, 118, 58, 140, 246, 236, 24, 44, 82, 130, 84, 255,
+]
+
+/// Geometry waiting to be flushed, one bucket per material.
+priv struct Bin { m: Vec<bloodshot.Mesh3D> = [] }
+priv fn bin() -> Bin {
+    let b = Bin {}
+    for _ in 0..MATS { b.m.push(bloodshot.Mesh3D {}) }
+    b
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn at(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(v(x, y, z)) }
+
+/// A box standing on y.
+priv fn bx(mut b: Bin, c: u64, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, r: f32) {
+    let t = at(x, y + h * 0.5, z)
+    if r > 0.0 { b.m[c].push_beveled_box(v(w, h, d), r, 1, t) } else { b.m[c].push_box_xform(v(w, h, d), t, 1.0) }
+}
+/// A box about its centre, tipped about x then turned about y.
+priv fn tip(mut b: Bin, c: u64, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, pitch: f32, yaw: f32, roll: f32) {
+    let t = bloodshot.Transform3D {}.rotated_about(v(0.0, 0.0, 1.0), roll).rotated_about(v(1.0, 0.0, 0.0), pitch).rotated_about(v(0.0, 1.0, 0.0), yaw)
+    b.m[c].push_box_xform(v(w, h, d), bloodshot.Transform3D { x: t.x, y: t.y, z: t.z, origin: v(x, y, z) }, 1.0)
+}
+priv fn rod(mut b: Bin, c: u64, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, r0: f32, r1: f32, n: u64) {
+    b.m[c].push_tube(v(x0, y0, z0), v(x1, y1, z1), bloodshot.TubeOptions { r0, r1, segments: n, cap: true })
+}
+/// An upright cylinder or cone standing on y.
+priv fn cy(mut b: Bin, c: u64, x: f32, y: f32, z: f32, r0: f32, r1: f32, h: f32, n: u64) { rod(mut b, c, x, y, z, x, y + h, z, r0, r1, n) }
+priv fn ball(mut b: Bin, c: u64, x: f32, y: f32, z: f32, a: f32, h: f32, d: f32, fine: u32) {
+    b.m[c].push_mesh(bloodshot.Mesh3D.icosphere(1.0, fine), at(x, y, z).scaled(a, h, d))
+}
+priv fn ring(mut b: Bin, c: u64, x: f32, y: f32, z: f32, big: f32, thin: f32, n: u64, m: u64) {
+    b.m[c].push_mesh(bloodshot.mesh_torus(big, thin, n, m), at(x, y, z))
+}
+/// A ring standing up, facing z.
+priv fn hoop(mut b: Bin, c: u64, x: f32, y: f32, z: f32, big: f32, thin: f32, n: u64, m: u64) {
+    let t = bloodshot.Transform3D {}.rotated_about(v(1.0, 0.0, 0.0), 1.5708)
+    b.m[c].push_mesh(bloodshot.mesh_torus(big, thin, n, m), bloodshot.Transform3D { x: t.x, y: t.y, z: t.z, origin: v(x, y, z) })
+}
+priv fn jewel(mut b: Bin, c: u64, x: f32, y: f32, z: f32, w: f32, h: f32, lean: f32, yaw: f32) {
+    let g = bloodshot.Mesh3D {}
+    g.push_tube(v(0.0, -0.1, 0.0), v(0.0, 0.62, 0.0), bloodshot.TubeOptions { r0: 0.78, r1: 1.0, segments: 6, cap: false })
+    g.push_tube(v(0.0, 0.62, 0.0), v(0.0, 1.0, 0.0), bloodshot.TubeOptions { r0: 1.0, r1: 0.04, segments: 6, cap: true })
+    let t = bloodshot.Transform3D {}.scaled(w, h, w).rotated_about(v(0.0, 0.0, 1.0), lean).rotated_about(v(0.0, 1.0, 0.0), yaw)
+    b.m[c].push_mesh(g, bloodshot.Transform3D { x: t.x, y: t.y, z: t.z, origin: v(x, y, z) })
+}
+/// A lumpy stone: a sphere pushed about by a seed.
+priv fn stone(mut b: Bin, c: u64, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, seed: f32) {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, 1), bloodshot.Transform3D {})
+    for i in 0..m.positions.len() {
+        let p = m.positions[i]
+        let k = 0.86 + 0.2 * (p.x * 3.1 + seed).sin() * (p.y * 2.7 + seed * 1.7).cos() + 0.12 * (p.z * 5.3 + seed * 2.3).sin()
+        m.positions[i] = v(p.x * k, p.y * k, p.z * k)
+    }
+    // Displaced positions need fresh flat normals; the packer makes them.
+    b.m[c].push_mesh(m, at(x, y, z).scaled(w, h, d))
+}
+
+/// Send the bin to the scene as one animated group about a pivot.
+priv fn send(mut s: Studio, mut g: bloodshot.Geometry3D, mesh: str, anim: str, x: f32, y: f32, z: f32, move b: Bin) {
+    for c in 0..MATS {
+        if b.m[c].positions.len() == 0 { continue }
+        let m = bloodshot.Mesh3D {}
+        m.push_mesh(b.m[c], bloodshot.Transform3D {})
+        let id = g.add(move m)
+        let k = c * 3
+        s.parts.push(Part {
+            name: "${mesh}/${NAMES[c]}/${anim}", id
+            color: bloodshot.V3.srgb(PAINTS[k], PAINTS[k + 1], PAINTS[k + 2]), mount: at(x, y, z)
+            glow: if NAMES[c] == "glow" || NAMES[c] == "eye" { 1.0 } else { 0.0 }
+        })
+    }
+}
+priv fn done(mut s: Studio, mut g: bloodshot.Geometry3D, mesh: str, move b: Bin) { send(mut s, mut g, mesh, "still", 0.0, 0.0, 0.0, move b) }
+
+impl bloodshot.Painter for Studio {
+    fn draw(s: Studio, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view_root: ui.View<bloodshot.PreviewMsg>) {
+        view_root.stack("Studio", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let angle = bloodshot.secs(sample.t_ns) * 1.57
+            let lens = bloodshot.Camera3D.photograph(v(6.0 * angle.sin(), 3.0, 6.0 * angle.cos()), v(0.0, 1.0, 0.0), 6.0, 0.024, 0.036, 5.6)
+            stage.scene3d.begin(lens, bloodshot.Trace3D { spp: 8, bounces: 4, exposure: 1.2, environment: v(0.6, 0.7, 0.8), sample_key: .Some(75) })
+            for piece in s.parts {
+                stage.scene3d.instance(piece.id, piece.mount, bloodshot.Material3D { albedo: piece.color, roughness: 0.6 })
+                stage.scene3d.set_instance_name(piece.name)
+            }
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Studio> fails { bloodshot.Error } {
+    let bank = bloodshot.Geometry3D {}
+    let studio = Studio {}
+    robots(mut studio, mut bank)
+    works(mut studio, mut bank)
+    plants(mut studio, mut bank)
+    nature(mut studio, mut bank)
+    giants(mut studio, mut bank)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Studio")
+    seq.seek(bloodshot.ms(4000))
+    bloodshot.Scene<Studio> {
+        title: "One Bot Too Many / Studio", duration_ns: bloodshot.ms(4000), rig: move studio, geometry: move bank
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(film()?) } catch { e => { std.sys.Stdio.eprintln(e.detail); 1u8 } }
+    }
+}

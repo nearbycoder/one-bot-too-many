@@ -1,0 +1,166 @@
+// From the rooftop to the galaxy. One full-screen pass, no geometry.
+struct U_ {
+  size: vec2f, time: f32, zoom: f32,       // 0 planet close, 1 planet far, 2 system, 3 galaxy
+  yaw: f32, pitch: f32, pop: f32, green: f32,
+  ring: f32, basket: f32, moon: f32, gate: f32,
+  tint: vec4f,
+  worlds: array<vec4f, 12>,                // log population, hue, spare, spare
+};
+@group(0) @binding(0) var<uniform> U: U_;
+struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0; var o: Out; o.pos = vec4f(p, 0.0, 1.0); o.uv = p; return o;
+}
+fn h2(p: vec2f) -> f32 { var q = fract(vec3f(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+fn h3(p: vec3f) -> f32 { var q = fract(p * 0.1031); q += dot(q, q.zyx + 31.32); return fract((q.x + q.y) * q.z); }
+fn n3(p: vec3f) -> f32 {
+  let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
+  let a = mix(mix(h3(i), h3(i + vec3f(1, 0, 0)), u.x), mix(h3(i + vec3f(0, 1, 0)), h3(i + vec3f(1, 1, 0)), u.x), u.y);
+  let b = mix(mix(h3(i + vec3f(0, 0, 1)), h3(i + vec3f(1, 0, 1)), u.x), mix(h3(i + vec3f(0, 1, 1)), h3(i + vec3f(1, 1, 1)), u.x), u.y);
+  return mix(a, b, u.z);
+}
+fn fbm3(p: vec3f) -> f32 { var s = 0.0; var a = 0.5; var q = p; for (var i = 0; i < 5; i++) { s += n3(q) * a; a *= 0.5; q = q * 2.03 + 7.1; } return s; }
+fn n2(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2f(1, 0)), u.x), mix(h2(i + vec2f(0, 1)), h2(i + vec2f(1, 1)), u.x), u.y); }
+
+fn sphere(o: vec3f, d: vec3f, r: f32) -> f32 { let b = dot(o, d); let c = dot(o, o) - r * r; let h = b * b - c; if (h < 0.0) { return -1.0; } return -b - sqrt(h); }
+fn starfield(d: vec3f) -> vec3f {
+  var c = vec3f(0.0);
+  for (var k = 0; k < 2; k++) {
+    let s = 120.0 + f32(k) * 170.0; let p = d * s; let i = floor(p); let h = h3(i + f32(k) * 31.0);
+    if (h > 0.985) { let q = i + 0.5 + (vec3f(h3(i + 1.7), h3(i + 5.1), h3(i + 9.3)) - 0.5) * 0.7; c += mix(vec3f(1.0, 0.75, 0.55), vec3f(0.7, 0.85, 1.0), h3(i + 3.0)) * (1.0 - smoothstep(0.0, 0.4, distance(p, q))) * (h - 0.985) * 70.0; }
+  }
+  return c + vec3f(0.045, 0.034, 0.028) * pow(fbm3(d * 2.4), 3.0) * 3.0;
+}
+/// City light on a unit sphere: districts joined by roads, spreading outward from home.
+fn city(p: vec3f, cover: f32) -> f32 {
+  let home = normalize(vec3f(0.35, 0.42, 0.84));
+  let d = acos(clamp(dot(p, home), -1.0, 1.0)) / 3.14159;
+  let n = fbm3(p * 5.0);
+  let here = smoothstep(0.0, 0.16, cover * 1.3 - d - (n - 0.5) * 0.45);
+  let q = p * 30.0; let cell = abs(fract(q + n3(p * 9.0) * 1.4) - 0.5);
+  let road = smoothstep(0.42, 0.49, max(cell.x, max(cell.y, cell.z)));
+  let fine = pow(n3(p * 85.0), 3.0) * 1.8;
+  let node_ = pow(n3(p * 21.0), 5.0) * 3.0;
+  return here * (road * 0.75 + fine * 0.8 + node_) + smoothstep(0.018 + cover * 0.03, 0.0, d) * step(0.001, cover) * 1.6;
+}
+fn planet(o: vec3f, d: vec3f, sun: vec3f, back: vec3f) -> vec3f {
+  var c = back;
+  let t = sphere(o, d, 1.0);
+  let near = max(-dot(o, d), 0.0); let miss = length(o + d * near);
+  let halo = exp(-max(miss - 1.0, 0.0) * 22.0);
+  let air = mix(vec3f(1.0, 0.52, 0.28), vec3f(0.36, 0.72, 0.95), U.green * 0.8 + 0.1);
+  let side = dot(normalize(o + d * near), sun);
+  if (t < 0.0) { c += air * halo * smoothstep(-0.35, 0.8, side) * 0.55; }
+  if (t > 0.0) {
+    let p = o + d * t; let n = p;
+    let spin = U.time * 0.006; let cs = cos(spin); let sn = sin(spin);
+    let q = vec3f(cs * p.x - sn * p.z, p.y, sn * p.x + cs * p.z);
+    let h = fbm3(q * 2.1 + 3.0) + 0.24 * fbm3(q * 8.0);
+    let land = smoothstep(0.57, 0.6, h);
+    let hot = mix(vec3f(0.34, 0.15, 0.075), vec3f(0.55, 0.33, 0.17), fbm3(q * 7.0));
+    let live = mix(vec3f(0.07, 0.16, 0.05), vec3f(0.2, 0.27, 0.09), fbm3(q * 9.0));
+    let greenHere = smoothstep(0.0, 0.25, U.green * 1.25 - fbm3(q * 4.0 + 5.0) * 0.9);
+    var g = mix(hot, live, greenHere) * U.tint.rgb;
+    g = mix(g, vec3f(0.85, 0.9, 0.95), smoothstep(0.76, 0.86, abs(q.y) + (h - 0.6) * 0.3));
+    let sea = mix(vec3f(0.035, 0.05, 0.06), vec3f(0.015, 0.09, 0.13), U.green);
+    let nl = dot(n, sun); let day = smoothstep(-0.12, 0.3, nl);
+    let cover = clamp((U.pop - 2.5) / 9.0, 0.0, 1.0);
+    let l = city(q, cover) * mix(0.35, 1.0, land);
+    var s = mix(sea, g, land) * (0.012 + max(nl, 0.0) * 0.95);
+    s = mix(s, s * 0.45 + vec3f(0.16, 0.14, 0.12) * max(nl, 0.0), clamp(l * 0.55, 0.0, 0.75));
+    let v = -d; let hv = normalize(sun + v);
+    s += pow(max(dot(n, hv), 0.0), 90.0) * (1.0 - land) * 1.2 * day * vec3f(1.0, 0.85, 0.7);
+    s += mix(vec3f(1.0, 0.55, 0.2), vec3f(0.45, 1.0, 0.92), smoothstep(9.0, 15.0, U.pop) * n3(q * 12.0)) * l * (1.0 - day * 0.93) * 1.7;
+    let cl = smoothstep(0.55, 0.78, fbm3(q * 3.2 + vec3f(U.time * 0.008, 0.0, 0.0)));
+    s = mix(s, vec3f(0.95, 0.9, 0.85) * (0.03 + max(nl, 0.0) * 1.1), cl * 0.55);
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    c = s + air * rim * smoothstep(-0.25, 0.7, nl) * 0.55;
+  }
+  // Orbital ring, satellites, moon forge.
+  if (abs(d.y) > 0.0001) {
+    let k = -o.y / d.y; let p = o + d * k; let r = length(p);
+    if (k > 0.0 && (t < 0.0 || k < t)) {
+      let a = atan2(p.z, p.x) / 6.28318 + 0.5;
+      if (U.ring > 0.0) {
+        let e = 1.0 - smoothstep(0.014, 0.02, abs(r - 1.55));
+        let seg = step(0.12, fract(a * 96.0)); let on = step(fract(a + 0.25), U.ring);
+        c = mix(c, vec3f(0.55, 0.52, 0.48) * (0.3 + 0.7 * max(dot(normalize(p), sun), 0.0)) + vec3f(1.0, 0.6, 0.25) * step(0.93, fract(a * 192.0 + U.time * 0.4)) * 2.0, e * on * mix(0.35, 1.0, seg));
+      }
+      for (var i = 0; i < 3; i++) {
+        let R = 1.2 + f32(i) * 0.16; let n = 14.0 + f32(i) * 11.0; let q = fract(a * n + U.time * (0.12 - f32(i) * 0.03) * n * 0.05) - 0.5;
+        let w = length(vec2f(q / n * 6.28318 * R, r - R));
+        c += vec3f(0.9, 1.0, 1.0) * (1.0 - smoothstep(0.0, 0.007, w)) * smoothstep(6.5 + f32(i), 9.0 + f32(i), U.pop) * 1.7;
+      }
+    }
+  }
+  if (U.moon > 0.0) {
+    let m = vec3f(cos(U.time * 0.05), 0.24, sin(U.time * 0.05)) * 2.5; let k = sphere(o - m, d, 0.2);
+    if (k > 0.0 && (t < 0.0 || k < t)) { let n = normalize(o - m + d * k); c = vec3f(0.42, 0.38, 0.35) * (0.04 + max(dot(n, sun), 0.0)) + vec3f(1.0, 0.45, 0.1) * smoothstep(0.6, 0.75, n3(n * 9.0)) * U.moon * 1.6; }
+  }
+  return c;
+}
+fn system(o: vec3f, d: vec3f, back: vec3f) -> vec3f {
+  var c = back;
+  let near = max(-dot(o, d), 0.0); let miss = length(o + d * near);
+  c += vec3f(1.0, 0.72, 0.4) * (0.05 / (miss * miss + 0.02)) + vec3f(1.0, 0.9, 0.7) * smoothstep(0.24, 0.2, miss) * 3.0;
+  if (U.basket > 0.0) {
+    let k = sphere(o, d, 0.5);
+    if (k > 0.0) { let n = (o + d * k) / 0.5; let q = abs(fract(vec3f(n.x, n.y, n.z) * 9.0 + U.time * 0.03) - 0.5); let e = step(0.3, max(q.x, q.z)) * step(h3(floor(n * 9.0 + U.time * 0.03)), U.basket); c = mix(c, vec3f(0.5, 0.36, 0.14) * (0.4 + 0.6 * pow(1.0 - abs(dot(n, d)), 2.0)) * 2.0, e * 0.82); }
+  }
+  let k = -o.y / d.y; let p = o + d * k; let r = length(p);
+  for (var i = 0; i < 13; i++) {
+    let R = 0.95 + f32(i) * 0.36;
+    if (k > 0.0) { c += vec3f(0.75, 0.55, 0.38) * 0.10 * (1.0 - smoothstep(0.0, 0.012, abs(r - R))); }
+    let a = U.time * 0.05 / R + f32(i) * 2.4; let q = vec3f(cos(a) * R, 0.0, sin(a) * R);
+    let size = 0.075 + 0.05 * h2(vec2f(f32(i), 3.0)); let e = sphere(o - q, d, size);
+    var pop = U.pop; var hue = 0.05;
+    if (i > 0) { pop = U.worlds[i - 1].x; hue = U.worlds[i - 1].y; }
+    if (e > 0.0) {
+      let n = normalize(o - q + d * e); let l = max(dot(n, normalize(-q)), 0.0);
+      let base = 0.5 + 0.5 * cos(6.28318 * (vec3f(0.0, 0.12, 0.24) + hue));
+      c = mix(vec3f(0.3), base, 0.75) * (0.05 + l * 1.1) * (0.8 + 0.4 * n3(n * 7.0));
+      c += vec3f(1.0, 0.66, 0.3) * step(0.62, n3(n * 26.0)) * (1.0 - l) * clamp(pop / 9.0, 0.0, 1.4);
+    } else if (pop > 0.0) {
+      let b = max(-dot(o - q, d), 0.0); let m = length(o - q + d * b);
+      c += vec3f(1.0, 0.55, 0.22) * exp(-max(m - size, 0.0) * 26.0) * 0.4 * clamp(pop / 10.0, 0.1, 1.0);
+    }
+  }
+  return c;
+}
+fn galaxy(o: vec3f, d: vec3f, back: vec3f) -> vec3f {
+  var c = back * 0.6;
+  let reach = clamp((U.pop - 14.0) / 24.0, 0.0, 1.0);
+  for (var i = 0; i < 9; i++) {
+    let y = (f32(i) - 4.0) * 0.028; let k = (y - o.y) / d.y; if (k < 0.0) { continue; }
+    let p = o + d * k; let r = length(p.xz); if (r > 2.6) { continue; }
+    let a = atan2(p.z, p.x) + U.time * 0.01;
+    let arm = pow(0.5 + 0.5 * cos(2.0 * a - log(r + 0.08) * 5.2), 2.2);
+    let thick = exp(-abs(y) * 26.0 / (0.3 + exp(-r * 3.0) * 3.0));
+    let dust = n2(p.xz * 6.0) * 0.6 + n2(p.xz * 15.0) * 0.4;
+    let den = exp(-r * 1.55) * (0.16 + arm * 1.1 * dust) * thick;
+    c += mix(vec3f(1.0, 0.78, 0.5), vec3f(0.42, 0.62, 1.0), clamp(r * 0.75, 0.0, 1.0)) * den * 0.55 * smoothstep(2.6, 1.8, r);
+    let g = p.xz * 60.0 + f32(i) * 13.0; let h = h2(floor(g));
+    if (h > 0.93) {
+      let s = 1.0 - smoothstep(0.0, 0.4, length(fract(g) - 0.5)); let home = distance(p.xz, vec2f(1.05, 0.35)) / 3.4;
+      let ours = step(home + (h2(floor(g) + 5.0) - 0.5) * 0.25, reach) * step(0.001, reach);
+      c += mix(vec3f(0.8, 0.86, 1.0) * 0.7, vec3f(1.0, 0.45, 0.1) * 2.4, ours) * s * (0.2 + den * 5.0);
+    }
+  }
+  c += vec3f(1.0, 0.82, 0.58) * exp(-length(cross(o, d)) * 9.0) * 1.3;
+  return c;
+}
+@fragment fn fs(v: Out) -> @location(0) vec4f {
+  let asp = U.size.x / U.size.y; let uv = v.uv * vec2f(max(asp, 1.0), max(1.0 / asp, 1.0)) * select(1.0, 1.0, asp > 1.0);
+  let z = U.zoom;
+  let cp = cos(U.pitch); let dir = vec3f(sin(U.yaw) * cp, sin(U.pitch), cos(U.yaw) * cp);
+  let f = -dir; let r = normalize(cross(f, vec3f(0, 1, 0))); let u = cross(r, f);
+  let d = normalize(f * 1.75 + r * uv.x + u * uv.y);
+  let back = starfield(d);
+  let sun = normalize(vec3f(0.95, 0.3, -0.05));
+  var c = vec3f(0.0);
+  let a = 1.0 - smoothstep(1.2, 1.38, z); let g = smoothstep(2.42, 2.6, z); let s = smoothstep(1.36, 1.54, z) * (1.0 - smoothstep(2.25, 2.43, z));
+  if (a > 0.0) { c += planet(dir * mix(1.9, 9.0, pow(clamp(z / 1.5, 0.0, 1.0), 1.7)), d, sun, back) * a; }
+  if (s > 0.0) { c += system(dir * mix(1.6, 9.0, clamp((z - 1.25) / 1.25, 0.0, 1.0)), d, back) * s; }
+  if (g > 0.0) { c += galaxy(dir * mix(1.5, 3.8, clamp(z - 2.25, 0.0, 1.0)), d, back) * g; }
+  return vec4f(c, 1.0);
+}

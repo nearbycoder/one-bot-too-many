@@ -1,0 +1,179 @@
+/// Shared navigation. One flow field per destination, thousands of robots per
+/// field. Streets cost less than open ground, so traffic finds them by itself.
+namespace otm
+
+pub const FIELDS: u64 = 640
+pub const NO_WAY: u8 = 255
+
+@repr(C)
+pub struct Nav {
+    clock: u32
+    budget: u32
+    built: u32
+    probe: u32
+    key: [u32; 640]
+    used: [u32; 640]
+    ver: [u32; 640]
+    slot: [u16; 25600]
+    dist: [u32; 25600]
+    next: [u32; 25600]
+    prev: [u32; 25600]
+    head: [u32; 64]
+    dep_sink: [u32; 28]
+    dep_len: [f32; 28]
+    dir: [u8; 16384000]
+}
+
+const DX: [i32; 8] = [1, 1, 0, -1, -1, -1, 0, 1]
+const DZ: [i32; 8] = [0, 1, 1, 1, 0, -1, -1, -1]
+pub const UX: [f32; 8] = [1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071]
+pub const UZ: [f32; 8] = [0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071]
+const FAR_AWAY: u32 = 0x7FFFFFFF
+const NONE: u32 = 0xFFFFFFFF
+
+pub fn begin_nav(mut n: Nav) {
+    n.clock = 1
+    n.budget = 0
+    n.built = 0
+    n.probe = 0
+    for i in 0..FIELDS {
+        n.key[i] = NONE
+        n.used[i] = 0
+        n.ver[i] = 0
+    }
+    for i in 0..GRID_CELLS { n.slot[i] = 0xFFFF }
+    for i in 0..DEPOSITS {
+        n.dep_sink[i] = 0
+        n.dep_len[i] = 0.0
+    }
+}
+
+/// Dijkstra with a ring of 64 buckets. Fills dist, and dir for a slot.
+priv fn flood(mut n: Nav, t: Town, goal: u32, slot: u64) {
+    for i in 0..GRID_CELLS { n.dist[i] = FAR_AWAY }
+    for i in 0..64u64 { n.head[i] = NONE }
+    n.dist[goal.to_u64()] = 0
+    n.next[goal.to_u64()] = NONE
+    n.prev[goal.to_u64()] = NONE
+    n.head[0] = goal
+    let level: u32 = 0
+    let empty: u32 = 0
+    while empty < 64 {
+        let b = (level & 63).to_u64()
+        let at = n.head[b]
+        if at == NONE {
+            level += 1
+            empty += 1
+            continue
+        }
+        empty = 0
+        n.head[b] = n.next[at.to_u64()]
+        if n.head[b] != NONE { n.prev[n.head[b].to_u64()] = NONE }
+        let gx = (at % 160).to_i32()
+        let gz = (at / 160).to_i32()
+        for k in 0..8u64 {
+            let x = gx + DX[k]
+            let z = gz + DZ[k]
+            if x < 0 || z < 0 || x > 159 || z > 159 { continue }
+            let to = (z * 160 + x).to_u32()
+            if t.occ[to.to_u64()] == 1 { continue }
+            if k % 2 == 1 {
+                // No cutting corners through a wall.
+                if t.occ[(gz * 160 + x).to_u64()] == 1 || t.occ[(z * 160 + gx).to_u64()] == 1 { continue }
+            }
+            let base: u32 = if t.road[to.to_u64()] > 0 { 10 } else { 15 }
+            let step = if k % 2 == 1 { base * 7 / 5 } else { base }
+            let d = level + step
+            let j = to.to_u64()
+            let was = n.dist[j]
+            if d < was {
+                if was != FAR_AWAY {
+                    // Already queued in a later bucket: unlink before moving it.
+                    let a = n.prev[j]
+                    let z2 = n.next[j]
+                    if a == NONE { n.head[(was & 63).to_u64()] = z2 } else { n.next[a.to_u64()] = z2 }
+                    if z2 != NONE { n.prev[z2.to_u64()] = a }
+                }
+                n.dist[j] = d
+                let q = (d & 63).to_u64()
+                n.next[j] = n.head[q]
+                n.prev[j] = NONE
+                if n.head[q] != NONE { n.prev[n.head[q].to_u64()] = to }
+                n.head[q] = to
+                if slot < FIELDS { n.dir[slot * GRID_CELLS + to.to_u64()] = ((k + 4) % 8).to_u8() }
+            }
+        }
+    }
+    if slot < FIELDS {
+        let o = slot * GRID_CELLS
+        for i in 0..GRID_CELLS { if n.dist[i] == FAR_AWAY { n.dir[o + i] = NO_WAY } }
+        n.dir[o + goal.to_u64()] = 8
+    }
+}
+
+/// The field toward a cell, building or refreshing it if there is time.
+/// NONE means walk straight for now.
+pub fn field(mut n: Nav, t: Town, goal: u32) -> u32 {
+    let s = n.slot[goal.to_u64()]
+    if s < 640 {
+        let k = s.to_u64()
+        n.used[k] = n.clock
+        if n.ver[k] != t.version && n.budget > 0 {
+            n.budget -= 1
+            flood(mut n, t, goal, k)
+            n.ver[k] = t.version
+        }
+        return s.to_u32()
+    }
+    if n.budget == 0 { return NONE }
+    n.budget -= 1
+    let old: u64 = 0
+    for i in 1..FIELDS { if n.used[i] < n.used[old] { old = i } }
+    if n.key[old] != NONE { n.slot[n.key[old].to_u64()] = 0xFFFF }
+    n.key[old] = goal
+    n.used[old] = n.clock
+    n.ver[old] = t.version
+    n.slot[goal.to_u64()] = old.to_u16()
+    flood(mut n, t, goal, old)
+    n.built += 1
+    old.to_u32()
+}
+
+@inline pub fn heading(n: Nav, slot: u32, cell: u32) -> u8 { n.dir[slot.to_u64() * GRID_CELLS + cell.to_u64()] }
+
+/// Refresh one deposit's nearest store and true walking distance, and feed the
+/// economy the same distances robots actually walk.
+pub fn survey_step(mut n: Nav, t: Town, l: Land, mut c: Colony) {
+    let i = (n.probe % 28).to_u64()
+    n.probe += 1
+    flood(mut n, t, cell_index(l.dep_x[i], l.dep_z[i]), FIELDS)
+    let best = FAR_AWAY
+    for b in 0..t.n.to_u64() {
+        if t.prog[b] < 1.0 || (t.kind[b] != B_DEPOT.to_u32() && t.kind[b] != B_CORE.to_u32()) { continue }
+        let d = n.dist[t.stop[b].to_u64()]
+        if d < best {
+            best = d
+            n.dep_sink[i] = b.to_u32()
+        }
+    }
+    let gx = t.x[n.dep_sink[i].to_u64()] - l.dep_x[i]
+    let gz = t.z[n.dep_sink[i].to_u64()] - l.dep_z[i]
+    // Ten cost units is one street cell. Trips start at the heap's edge.
+    n.dep_len[i] = if best == FAR_AWAY { len2(gx, gz) } else { hi(6.0, best.to_f32() * 0.34 - 8.0) }
+    // Only a first guess: once robots are walking, their own times replace it.
+    if c.live == 0 && n.probe % 28 == 0 || c.trip[l.dep_res[i].to_u64()] == 0.0 {
+        for r in 0..5u64 {
+            // The two nearest deposits do most of the work.
+            let a: f32 = 9999.0
+            let b: f32 = 9999.0
+            for k in 0..DEPOSITS {
+                if l.dep_res[k].to_u64() != r || n.dep_len[k] <= 0.0 { continue }
+                if n.dep_len[k] < a {
+                    b = a
+                    a = n.dep_len[k]
+                } else if n.dep_len[k] < b { b = n.dep_len[k] }
+            }
+            if a < 9000.0 { c.trip[r] = (if b < 9000.0 { a * 0.7 + b * 0.3 } else { a }).to_f64() }
+        }
+    }
+}

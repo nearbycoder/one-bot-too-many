@@ -1,0 +1,103 @@
+namespace otm
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.2831853
+
+@inline pub fn lo(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline pub fn hi(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline pub fn limit(x: f32, a: f32, b: f32) -> f32 { if x < a { a } else if x > b { b } else { x } }
+@inline pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let t = limit((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+@inline pub fn len2(x: f32, z: f32) -> f32 { (x * x + z * z).sqrt() }
+/// Frame-rate independent approach: the fraction to close this step.
+@inline pub fn chase(rate: f32, dt: f32) -> f32 { 1.0 - (0.0 - rate * dt).exp() }
+/// Shortest signed turn from a to b.
+pub fn turn(a: f32, b: f32) -> f32 {
+    let d = (b - a) / TAU
+    (d - (d + 0.5).floor()) * TAU
+}
+
+@inline @overflow(wrap) pub fn hash2(x: i32, z: i32, seed: u32) -> u32 {
+    let h = x.to_u32() * 0x9E3779B1u32 ^ z.to_u32() * 0x85EBCA77u32 ^ seed * 0xC2B2AE3Du32
+    h = (h ^ (h >> 15)) * 0x2C1B3C6Du32
+    h = (h ^ (h >> 12)) * 0x297A2D39u32
+    h ^ (h >> 15)
+}
+@inline @overflow(wrap) pub fn hash1(x: u32) -> u32 {
+    let h = x * 0x9E3779B1u32
+    h = (h ^ (h >> 15)) * 0x2C1B3C6Du32
+    h = (h ^ (h >> 12)) * 0x297A2D39u32
+    h ^ (h >> 15)
+}
+@inline pub fn unit(h: u32) -> f32 { (h >> 8).to_f32() * 0.000000059604645 }
+/// Advance a generator and return [0, 1).
+@inline @overflow(wrap) pub fn roll(mut s: u32) -> f32 {
+    s = s * 1664525u32 + 1013904223u32
+    unit(hash1(s))
+}
+
+/// Gradient noise in about [-1, 1].
+pub fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let fx = x.floor()
+    let fz = z.floor()
+    let ix = fx.to_i32()
+    let iz = fz.to_i32()
+    let u = x - fx
+    let v = z - fz
+    let su = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    let sv = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+    let a = slope(hash2(ix, iz, seed), u, v)
+    let b = slope(hash2(ix + 1, iz, seed), u - 1.0, v)
+    let c = slope(hash2(ix, iz + 1, seed), u, v - 1.0)
+    let d = slope(hash2(ix + 1, iz + 1, seed), u - 1.0, v - 1.0)
+    mix(mix(a, b, su), mix(c, d, su), sv) * 1.5
+}
+@inline priv fn slope(h: u32, x: f32, z: f32) -> f32 {
+    // Eight directions, no trigonometry.
+    let k = h >> 29
+    let p = if k & 4 == 0 { x } else { z }
+    let q = if k & 4 == 0 { z } else { x }
+    let a = if k & 1 == 0 { p } else { 0.0 - p }
+    let b = if k & 2 == 0 { q } else { 0.0 - q }
+    a + b * 0.5
+}
+pub fn fbm(x: f32, z: f32, octaves: u32, seed: u32) -> f32 {
+    let total: f32 = 0.0
+    let amp: f32 = 0.5
+    let fx = x
+    let fz = z
+    for i in 0..octaves {
+        total += noise(fx, fz, seed + i) * amp
+        amp *= 0.5
+        // Rotate each octave so ridges never line up with the axes.
+        let nx = fx * 1.6 - fz * 1.2
+        fz = fx * 1.2 + fz * 1.6
+        fx = nx
+    }
+    total
+}
+pub fn ridge(x: f32, z: f32, octaves: u32, seed: u32) -> f32 {
+    let total: f32 = 0.0
+    let amp: f32 = 0.55
+    let w: f32 = 1.0
+    let fx = x
+    let fz = z
+    for i in 0..octaves {
+        let n = 1.0 - noise(fx, fz, seed + i).abs()
+        let r = n * n * w
+        total += r * amp
+        w = limit(r * 1.7, 0.0, 1.0)
+        amp *= 0.5
+        let nx = fx * 1.6 - fz * 1.2
+        fz = fx * 1.2 + fz * 1.6
+        fx = nx
+    }
+    total
+}
+
+@inline priv fn byte(x: f32) -> u32 { (limit(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+/// Four unit floats packed for the GPU.
+@inline pub fn pack(r: f32, g: f32, b: f32, a: f32) -> u32 { byte(r) | (byte(g) << 8) | (byte(b) << 16) | (byte(a) << 24) }

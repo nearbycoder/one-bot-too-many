@@ -1,0 +1,370 @@
+/// What the colony decides for itself: directives, outposts, world events and
+/// trade. Everything here spends through the same doors the player uses.
+namespace otm
+
+pub const RULE_BUILD: u64 = 0
+pub const RULE_LEARN: u64 = 1
+pub const RULE_ROLES: u64 = 2
+pub const RULE_CLAIM: u64 = 3
+pub const RULE_MEGA: u64 = 4
+pub const RULE_WORLD: u64 = 5
+pub const RULE_TRADE: u64 = 6
+pub const RULE_KEEP: u64 = 7
+
+@inline priv fn row(i: u64, k: u64) -> f64 { BLD[i * BLD_STRIDE + k] }
+
+/// Distances to remote resources come from claimed sites only.
+pub fn survey_sites(mut c: Colony, l: Land) {
+    c.claimed = 0.0
+    c.found = 0.0
+    let near: [f64; 32] = [0.0; 32]
+    let n: [f64; 32] = [0.0; 32]
+    for i in 0..SITES {
+        if c.site[i] >= 1.0 { c.found += 1.0 }
+        if c.site[i] < 2.0 { continue }
+        c.claimed += 1.0
+        let r = l.site_res[i].to_u64()
+        let d = len2(l.site_x[i], l.site_z[i]).to_f64()
+        if n[r] == 0.0 || d < near[r] { near[r] = d }
+        n[r] += 1.0
+    }
+    for r in 0..RES_N {
+        if !remote(r) { continue }
+        // Each further site of a kind shares the load.
+        c.trip[r] = if n[r] > 0.0 { near[r] / (1.0 + 0.3 * (n[r] - 1.0)) } else { 0.0 }
+    }
+}
+
+/// Reveal the nearest unknown site. Returns its index, or NOWHERE.
+pub fn reveal(mut c: Colony, l: Land) -> u32 {
+    let best = NOWHERE
+    let far: f32 = 99999.0
+    for i in 0..SITES {
+        if c.site[i] > 0.0 { continue }
+        let d = len2(l.site_x[i], l.site_z[i])
+        if d < far {
+            far = d
+            best = i.to_u32()
+        }
+    }
+    if best != NOWHERE {
+        c.site[best.to_u64()] = 1.0
+        c.found += 1.0
+    }
+    best
+}
+pub fn claim_cost(c: Colony, k: u64) -> (u64, Num) {
+    let g = power(1.5, c.claimed)
+    if k == 0 { (R_ALLOY, g.by(90.0)) } else if k == 1 { (R_CIRCUIT, g.by(60.0)) } else { (R_CELL, g.by(40.0)) }
+}
+pub fn claim(mut c: Colony, l: Land, i: u64) -> bool {
+    if i >= SITES || c.site[i] < 1.0 || c.site[i] >= 2.0 || c.era < 3.0 { return false }
+    for k in 0..3u64 {
+        let (r, n) = claim_cost(c, k)
+        if !c.stock[r].ge(n) { return false }
+    }
+    for k in 0..3u64 {
+        let (r, n) = claim_cost(c, k)
+        c.stock[r] = c.stock[r].less(n)
+        c.spend[r] = c.spend[r].add(n)
+    }
+    c.site[i] = 2.0
+    survey_sites(mut c, l)
+    true
+}
+
+priv fn stage_cost_peak(c: Colony, i: u64) -> bool {
+    for k in 0..4u64 { if row(i, 10 + k * 2) >= 0.0 && building_cost(c, i, k).gt(c.store.by(0.98)) { return true } }
+    false
+}
+/// Buy one, but never strip the shelf below what the reserve asks.
+priv fn buy(mut c: Colony, mut t: Town, mut l: Land, i: u64) -> bool {
+    if i >= BLD_N || c.queued[i] > 3.0 + c.built[i] * 0.2 { return false }
+    if stage_cost_peak(c, i) {
+        if i != B_DEPOT { return buy(mut c, mut t, mut l, B_DEPOT) }
+        return false
+    }
+    if !pay_building(mut c, i) { return false }
+    let _ = order(mut c, mut t, mut l, i, NOWHERE)
+    c.spree += 1.0
+    true
+}
+
+/// The building that would do most for a resource, following shortages up the
+/// chain. 99 when nothing buildable helps.
+priv fn maker(c: Colony, r: u64, deep: u32) -> u64 {
+    let pick: u64 = 99
+    for i in 0..BLD_N {
+        if row(i, 0) > c.era || row(i, 7) <= 0.0 || i == B_RECYCLER { continue }
+        for k in 0..3u64 { if row(i, 24 + k * 2) == r.to_f64() { pick = i } }
+    }
+    if pick == 99 { return 99 }
+    if deep < 5 && c.built[pick] > 0.0 && c.run[pick] < 0.7 && c.flow > 0.7 {
+        // It exists and is idle: something it eats is missing.
+        let worst: f64 = 2.0
+        let q: u64 = 99
+        for k in 0..3u64 {
+            let u = row(pick, 18 + k * 2)
+            if u < 0.0 { continue }
+            let s = c.stock[u.to_u64()].share(c.store)
+            if s < worst {
+                worst = s
+                q = u.to_u64()
+            }
+        }
+        if q != 99 && worst < 0.5 {
+            let up = maker(c, q, deep + 1)
+            if up != 99 { return up }
+        }
+    }
+    pick
+}
+/// The best generator the settlement can pay for.
+priv fn generator(c: Colony) -> u64 {
+    let pick = B_SOLAR
+    let best: f64 = 0.0
+    for i in 0..BLD_N {
+        if row(i, 6) <= 0.0 || i == B_CORE || i == B_BURNER || row(i, 0) > c.era { continue }
+        if can_build(c, i) && row(i, 6) > best {
+            best = row(i, 6)
+            pick = i
+        }
+    }
+    pick
+}
+
+/// The cheapest open research, by how much of the shelf it would take.
+/// Returns (index, share, missing resource).
+pub fn next_tech(c: Colony) -> (u64, f64, u64) {
+    let pick: u64 = 999
+    let low: f64 = 1e30
+    let miss: u64 = 99
+    for i in 0..TECH_N {
+        if !tech_open(c, i) { continue }
+        let worst: f64 = 0.0
+        let which: u64 = 99
+        for k in 0..3u64 {
+            let r = TECH[i * TECH_STRIDE + 3 + k * 2]
+            if r < 0.0 { continue }
+            let want = tech_cost(c, i, k)
+            let q = want.div(c.stock[r.to_u64()].add(big(0.001))).f()
+            if q > worst {
+                worst = q
+                which = r.to_u64()
+            }
+        }
+        // One-off discoveries and new marks are worth waiting for.
+        let v = if TECH[i * TECH_STRIDE + 2] == 1.0 { worst * 0.12 } else { worst }
+        if v < low {
+            low = v
+            pick = i
+            miss = which
+        }
+    }
+    (pick, low, miss)
+}
+
+/// One round of housekeeping. force makes every rule act, which is how the
+/// balance simulator plays the parts a person would.
+pub fn direct(mut c: Colony, mut t: Town, mut l: Land, force: bool) -> u32 {
+    if c.dirty > 0 { restat(mut c) }
+    let start = c.spree
+    if force || c.rule[RULE_LEARN] > 0.0 {
+        for _ in 0..6u64 {
+            let (i, _q, _m) = next_tech(c)
+            if i == 999 || !learn(mut c, i) { break }
+            c.spree += 1.0
+        }
+    }
+    if force || c.rule[RULE_BUILD] > 0.0 {
+        for round in 0..10u32 {
+            let was = c.spree
+            // Fix what is broken.
+            if c.grid < 0.93 || c.used.gt(c.made.by(0.92)) { let _ = buy(mut c, mut t, mut l, generator(c)) }
+            if c.pop.ge(c.cap.by(0.86)) { let _ = buy(mut c, mut t, mut l, B_MAST) }
+            if c.flow < 0.95 && c.era >= 1.0 { let _ = buy(mut c, mut t, mut l, if can_build(c, B_RAIL) { B_RAIL } else { B_BELT }) }
+            let full: u32 = 0
+            for r in 0..R_DATA { if c.stock[r].ge(c.store.by(0.93)) { full += 1 } }
+            if full >= 2 || c.stock[R_SCRAP].ge(c.store.by(0.9)) { let _ = buy(mut c, mut t, mut l, B_DEPOT) }
+            // Then grow.
+            if c.era >= 1.0 {
+                if c.births.by(90.0).gt(c.pop) == false { let _ = buy(mut c, mut t, mut l, B_CRADLE) }
+                if c.built[B_LAB] < 2.0 { let _ = buy(mut c, mut t, mut l, B_LAB) }
+                for k in 0..4u64 {
+                    let (r, _n) = robot_cost(c, k)
+                    if r < 32 && c.stock[r].share(c.store) < 0.5 { let _ = buy(mut c, mut t, mut l, maker(c, r, 0)) }
+                }
+                let (_i, _q, miss) = next_tech(c)
+                if miss < 32 {
+                    let m = if miss == R_DATA && c.era >= 3.0 && can_build(c, B_OBSERVATORY) { B_OBSERVATORY } else if miss == R_DATA { B_LAB } else { maker(c, miss, 0) }
+                    let _ = buy(mut c, mut t, mut l, m)
+                }
+                // Keep one of everything, then feed the emptiest shelf.
+                let low: f64 = 0.35
+                let need: u64 = 99
+                for i in 1..BLD_N {
+                    if c.built[i] + c.queued[i] < 1.0 && row(i, 0) <= c.era && i != B_BURNER { let _ = buy(mut c, mut t, mut l, i) }
+                }
+                for r in 0..R_DATA {
+                    let s = c.stock[r].share(c.store)
+                    if s < low && maker(c, r, 0) != 99 {
+                        low = s
+                        need = r
+                    }
+                }
+                if need != 99 { let _ = buy(mut c, mut t, mut l, maker(c, need, 0)) }
+                if round == 0 && c.era >= 5.0 { let _ = buy(mut c, mut t, mut l, B_CONTROL) }
+            }
+            if c.spree == was { break }
+        }
+    }
+    if force || c.rule[RULE_ROLES] > 0.0 {
+        // Nudge shares toward whatever is short; never let a role vanish.
+        if c.flow < 0.97 { c.share[J_HAULER] = lof(c.share[J_HAULER] * 1.06, 46.0) }
+        else if c.flow_cap.gt(c.flow_need.by(1.7)) { c.share[J_HAULER] = hif(c.share[J_HAULER] * 0.98, 5.0) }
+        let s = c.stock[R_SCRAP].share(c.store)
+        c.share[J_SCAVENGER] = lof(40.0, hif(6.0, c.share[J_SCAVENGER] * (if s < 0.25 { 1.03 } else if s > 0.8 { 0.97 } else { 1.0 })))
+        c.share[J_BUILDER] = lof(20.0, hif(4.0, c.share[J_BUILDER] * (if t.waiting > 3 { 1.03 } else { 0.99 })))
+    }
+    if (force || c.rule[RULE_CLAIM] > 0.0) && c.era >= 3.0 {
+        for i in 0..SITES { if c.site[i] == 1.0 && claim(mut c, l, i) { c.spree += 1.0 } }
+    }
+    if force || c.rule[RULE_MEGA] > 0.0 {
+        for i in 0..MEGA_N { if start_mega(mut c, i) { c.spree += 1.0 } }
+    }
+    if force || c.rule[RULE_WORLD] > 0.0 {
+        for i in 0..WORLDS { if found_world(mut c, i) { c.spree += 1.0 } }
+    }
+    if (force || c.rule[RULE_TRADE] > 0.0) && has(c, F_FACTIONS) {
+        for i in 0..3u64 { if trade(mut c, i) { c.spree += 1.0 } }
+    }
+    (c.spree - start).to_u32()
+}
+@inline priv fn lof(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline priv fn hif(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// Weather, luck and neighbours. dt in seconds of play.
+pub fn fate(mut c: Colony, l: Land, mut rng: u32, dt: f64) -> u32 {
+    let news: u32 = 0
+    for i in 0..3u64 {
+        if c.ev_kind[i] < 0.0 { continue }
+        c.ev_left[i] -= dt
+        if c.ev_left[i] <= 0.0 { end_event(mut c, i) }
+    }
+    if c.pop.log() > 0.6 { c.ev_next -= dt * (if c.mode == 2.0 { 2.0 } else { 1.0 }) }
+    if c.ev_next <= 0.0 {
+        c.ev_next = 110.0 + roll(mut rng).to_f64() * 130.0
+        for _ in 0..12u64 {
+            let k = (roll(mut rng) * EVENT_N.to_f32()).to_u32().to_u64() % EVENT_N
+            let e = k * EVENT_STRIDE
+            if EVENT[e] > c.era || (c.mode == 1.0 && EVENT[e + 2] < 1.0) { continue }
+            // Old news stays rare once the world has moved on.
+            if EVENT[e] + 3.0 < c.era && roll(mut rng) < 0.6 { continue }
+            if start_event(mut c, k) {
+                news = 1 + k.to_u32()
+                break
+            }
+        }
+    }
+    if c.survey >= 1.0 {
+        c.survey = 0.0
+        let s = reveal(mut c, l)
+        if s != NOWHERE { news = 100 + s }
+    }
+    if has(c, F_FACTIONS) {
+        for i in 0..3u64 {
+            c.deal_left[i] -= dt
+            if c.deal_left[i] <= 0.0 { offer(mut c, mut rng, i) }
+        }
+    }
+    news
+}
+pub fn start_event(mut c: Colony, k: u64) -> bool {
+    let slot: u64 = 9
+    for i in 0..3u64 {
+        if c.ev_kind[i] == k.to_f64() { return false }
+        if c.ev_kind[i] < 0.0 { slot = i }
+    }
+    if slot == 9 { return false }
+    let e = k * EVENT_STRIDE
+    c.ev_kind[slot] = k.to_f64()
+    c.ev_left[slot] = EVENT[e + 1] * (if c.mode == 2.0 && EVENT[e + 2] < 1.0 { 2.0 } else { 1.0 })
+    c.ev_count += 1.0
+    rebias(mut c)
+    true
+}
+pub fn end_event(mut c: Colony, slot: u64) {
+    c.ev_kind[slot] = -1.0
+    c.ev_left[slot] = 0.0
+    rebias(mut c)
+}
+/// Boosts are rebuilt from what is active, so nothing can leak.
+priv fn rebias(mut c: Colony) {
+    for i in 0..32u64 { c.boost[i] = 1.0 }
+    for i in 0..3u64 {
+        if c.ev_kind[i] < 0.0 { continue }
+        let e = c.ev_kind[i].to_u64() * EVENT_STRIDE
+        for g in 0..2u64 {
+            let s = EVENT[e + 3 + g * 2]
+            if s >= 0.0 { c.boost[s.to_u64()] *= EVENT[e + 4 + g * 2] }
+        }
+    }
+    c.dirty = 1
+}
+/// Paying to end trouble early costs a tenth of the shelf's plate, or scrap.
+pub fn mend(mut c: Colony, slot: u64) -> bool {
+    if slot > 2 || c.ev_kind[slot] < 0.0 { return false }
+    let r = if c.era >= 3.0 { R_CIRCUIT } else if c.era >= 1.0 { R_PLATE } else { R_SCRAP }
+    let price = c.store.by(0.1)
+    if !c.stock[r].ge(price) { return false }
+    c.stock[r] = c.stock[r].less(price)
+    c.spend[r] = c.spend[r].add(price)
+    end_event(mut c, slot)
+    true
+}
+
+priv fn offer(mut c: Colony, mut rng: u32, i: u64) {
+    let top = if c.era >= 6.0 { R_GRAVITON } else if c.era >= 4.0 { R_CHIP } else { R_COMPOSITE }
+    let give = R_PLATE
+    let best: f64 = -1.0
+    // They ask for something you have plenty of and pay in something you lack.
+    for r in 0..=top {
+        if c.total[r].m <= 0.0 { continue }
+        let s = c.stock[r].share(c.store) + roll(mut rng).to_f64() * 0.5 + (if TRIBE[i * TRIBE_STRIDE + 1] == r.to_f64() { 0.4 } else { 0.0 })
+        if s > best {
+            best = s
+            give = r
+        }
+    }
+    let get = R_SCRAP
+    let low: f64 = 9.0
+    for r in 0..=top {
+        if r == give || c.total[r].m <= 0.0 { continue }
+        let s = c.stock[r].share(c.store) + roll(mut rng).to_f64() * 0.5
+        if s < low {
+            low = s
+            get = r
+        }
+    }
+    c.deal_give[i] = give.to_f64()
+    c.deal_get[i] = get.to_f64()
+    c.deal_pay[i] = c.store.by(0.12 + roll(mut rng).to_f64() * 0.2)
+    c.deal_win[i] = c.store.by((0.16 + roll(mut rng).to_f64() * 0.22) * (1.0 + c.regard[i] * 0.03))
+    c.deal_left[i] = 70.0 + roll(mut rng).to_f64() * 50.0
+}
+pub fn trade(mut c: Colony, i: u64) -> bool {
+    if i > 2 || !has(c, F_FACTIONS) || c.deal_left[i] <= 0.0 { return false }
+    let a = c.deal_give[i].to_u64()
+    let b = c.deal_get[i].to_u64()
+    if !c.stock[a].ge(c.deal_pay[i]) { return false }
+    c.stock[a] = c.stock[a].less(c.deal_pay[i])
+    c.spend[a] = c.spend[a].add(c.deal_pay[i])
+    let n = c.deal_win[i].least(c.store.less(c.stock[b]))
+    c.stock[b] = c.stock[b].add(n)
+    c.total[b] = c.total[b].add(n)
+    c.regard[i] = lof(40.0, c.regard[i] + 1.0)
+    c.deal_left[i] = 14.0
+    c.deal_pay[i] = power(10.0, 9000.0)
+    c.dirty = 1
+    true
+}

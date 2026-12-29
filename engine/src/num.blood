@@ -1,0 +1,106 @@
+/// Numbers that keep going. A mantissa in [1, 10) and a power of ten, so a
+/// population can pass 1e308 without the economy noticing.
+namespace otm
+
+@repr(C) @derive(Copy)
+pub struct Num {
+    m: f64
+    e: f64
+}
+
+pub const ZERO: Num = Num { m: 0.0, e: 0.0 }
+pub const ONE: Num = Num { m: 1.0, e: 0.0 }
+
+priv fn pow10(e: f64) -> f64 { std.f64.pow(10.0, e) }
+
+pub fn big(x: f64) -> Num { fix(x, 0.0) }
+
+/// Restore the mantissa range. Negative values keep their sign.
+pub fn fix(m: f64, e: f64) -> Num {
+    if m == 0.0 || m.is_nan() { return ZERO }
+    let a = m.abs()
+    if a >= 1.0 && a < 10.0 { return Num { m, e } }
+    let k = a.log10().floor()
+    let v = m / pow10(k)
+    let p = e + k
+    // log10 can land a hair on the wrong side of a power of ten.
+    if v.abs() >= 10.0 { return Num { m: v / 10.0, e: p + 1.0 } }
+    if v.abs() < 1.0 { return Num { m: v * 10.0, e: p - 1.0 } }
+    Num { m: v, e: p }
+}
+
+pub fn Num.add(a: Num, b: Num) -> Num {
+    if a.m == 0.0 { return b }
+    if b.m == 0.0 { return a }
+    let d = a.e - b.e
+    if d > 17.0 { return a }
+    if d < -17.0 { return b }
+    fix(a.m + b.m * pow10(0.0 - d), a.e)
+}
+pub fn Num.neg(a: Num) -> Num { Num { m: 0.0 - a.m, e: a.e } }
+/// Subtract, and stop at zero. Stock never goes negative.
+pub fn Num.less(a: Num, b: Num) -> Num {
+    let r = a.add(b.neg())
+    if r.m <= 0.0 { ZERO } else { r }
+}
+pub fn Num.mul(a: Num, b: Num) -> Num { fix(a.m * b.m, a.e + b.e) }
+pub fn Num.by(a: Num, k: f64) -> Num { fix(a.m * k, a.e) }
+pub fn Num.div(a: Num, b: Num) -> Num { if b.m == 0.0 { ZERO } else { fix(a.m / b.m, a.e - b.e) } }
+pub fn Num.pow(a: Num, k: f64) -> Num {
+    if a.m <= 0.0 { return ZERO }
+    let l = (a.m.log10() + a.e) * k
+    let f = l.floor()
+    fix(pow10(l - f), f)
+}
+pub fn power(base: f64, k: f64) -> Num { big(base).pow(k) }
+pub fn Num.gt(a: Num, b: Num) -> bool { a.add(b.neg()).m > 0.0 }
+pub fn Num.ge(a: Num, b: Num) -> bool { a.add(b.neg()).m >= 0.0 }
+pub fn Num.least(a: Num, b: Num) -> Num { if a.gt(b) { b } else { a } }
+pub fn Num.most(a: Num, b: Num) -> Num { if a.gt(b) { a } else { b } }
+/// Saturates instead of overflowing.
+pub fn Num.f(a: Num) -> f64 {
+    if a.m == 0.0 { return 0.0 }
+    if a.e > 300.0 { return if a.m > 0.0 { 1e300 } else { -1e300 } }
+    if a.e < -300.0 { return 0.0 }
+    a.m * pow10(a.e)
+}
+/// Whole units held. 10816 stored as 1.0816e4 must not count as 10815.
+pub fn Num.n(a: Num) -> f64 { let v = a.f()
+    (v + v.abs() * 1e-12 + 1e-9).floor() }
+/// a / b as a plain ratio, clamped to [0, 1]. An empty demand is fully met.
+pub fn Num.share(a: Num, b: Num) -> f64 {
+    if b.m <= 0.0 { return 1.0 }
+    let r = a.div(b).f()
+    if r > 1.0 { 1.0 } else if r < 0.0 { 0.0 } else { r }
+}
+pub fn Num.log(a: Num) -> f64 { if a.m <= 0.0 { 0.0 } else { a.m.log10() + a.e } }
+
+priv fn close(a: f64, b: f64) -> bool { (a - b).abs() <= 1e-9 * (a.abs() + b.abs() + 1e-30) }
+
+test "arithmetic agrees with f64 where f64 can follow" {
+    let xs: [f64; 7] = [0.0, 1.0, 9.999999, 10.0, 0.0031, 4.2e17, 7.7e-9]
+    for a in xs {
+        for b in xs {
+            assert close(big(a).add(big(b)).f(), a + b)
+            assert close(big(a).mul(big(b)).f(), a * b)
+            if b > 0.0 { assert close(big(a).div(big(b)).f(), a / b) }
+            assert big(a).gt(big(b)) == (a > b)
+        }
+    }
+}
+
+test "values far beyond f64 stay ordered and invertible" {
+    let huge = power(10.0, 5000.0)
+    let more = huge.by(3.0)
+    assert more.gt(huge) && !huge.gt(more)
+    assert close(more.div(huge).f(), 3.0)
+    assert huge.f() == 1e300
+    assert close(huge.mul(huge).log(), 10000.0)
+    assert huge.less(more).m == 0.0
+}
+
+test "powers of a growth rate match repeated multiplication" {
+    let slow = ONE
+    for _ in 0..200u64 { slow = slow.by(1.155) }
+    assert close(slow.f(), power(1.155, 200.0).f())
+}

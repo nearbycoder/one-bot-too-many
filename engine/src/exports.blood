@@ -1,0 +1,135 @@
+/// The whole WebAssembly surface. Everything here forwards to a plain function.
+namespace otm
+
+@export("obm_sizeof_land") pub fn x_land_size() -> u32 { std.mem.size_of<Land>().to_u32() }
+@export("obm_land") pub fn x_land(mut l: Land, seed: u32, planet: u32) { begin_land(mut l, seed, planet) }
+@export("obm_refresh") pub fn x_refresh(mut l: Land) { refresh(mut l) }
+@export("obm_dig") pub fn x_dig(mut l: Land, x: f32, z: f32, radius: f32, amount: f32, mode: u32, y: f32) -> f32 { dig(mut l, x, z, radius, amount, mode, y) }
+@export("obm_tile") pub fn x_tile(l: Land, x0: f32, z0: f32, size: f32, mut out: [u32]) -> f32 { tile(l, x0, z0, size, mut out) }
+@export("obm_ground") pub fn x_ground(l: Land, x: f32, z: f32) -> f32 { ground(l, x, z) }
+@export("obm_biome") pub fn x_biome(l: Land, x: f32, z: f32) -> u32 { biome(l, x, z) }
+
+@export("obm_sizeof_colony") pub fn x_colony_size() -> u32 { std.mem.size_of<Colony>().to_u32() }
+@export("obm_sizeof_town") pub fn x_town_size() -> u32 { std.mem.size_of<Town>().to_u32() }
+@export("obm_sizeof_nav") pub fn x_nav_size() -> u32 { std.mem.size_of<Nav>().to_u32() }
+@export("obm_sizeof_swarm") pub fn x_swarm_size() -> u32 { std.mem.size_of<Swarm>().to_u32() }
+@export("obm_sizeof_hero") pub fn x_hero_size() -> u32 { std.mem.size_of<Hero>().to_u32() }
+@export("obm_sizeof_view") pub fn x_view_size() -> u32 { std.mem.size_of<View>().to_u32() }
+@export("obm_sizeof_scatter") pub fn x_scatter_size() -> u32 { std.mem.size_of<Scatter>().to_u32() }
+
+@export("obm_begin")
+pub fn x_begin(mut c: Colony, mut t: Town, mut l: Land, mut n: Nav, mut s: Swarm, mut h: Hero, mut k: Scatter, seed: u32) {
+    begin_colony(mut c, seed)
+    begin_town(mut t, mut l)
+    begin_nav(mut n)
+    begin_swarm(mut s, seed)
+    begin_hero(mut h, l, seed)
+    begin_scatter(mut k)
+    for i in 0..c.perk[P_ATLAS].to_u64() {
+        let s2 = reveal(mut c, l)
+        if s2 != NOWHERE { c.site[s2.to_u64()] = 2.0 }
+        let _i = i
+    }
+    survey_sites(mut c, l)
+    for _ in 0..28u64 { survey_step(mut n, t, l, mut c) }
+    chart(t, mut l, true)
+}
+/// After loading a save: rebuild everything that was derived.
+@export("obm_wake")
+pub fn x_wake(mut c: Colony, t: Town, mut l: Land, mut n: Nav, mut s: Swarm, mut k: Scatter) {
+    refresh(mut l)
+    begin_nav(mut n)
+    begin_swarm(mut s, c.seed)
+    begin_scatter(mut k)
+    survey_sites(mut c, l)
+    restat(mut c)
+    for _ in 0..28u64 { survey_step(mut n, t, l, mut c) }
+    chart(t, mut l, true)
+}
+@export("obm_tick") pub fn x_tick(mut c: Colony, dt: f64) { tick(mut c, dt) }
+/// Catch up on time away, in steps no longer than one second near the start.
+@export("obm_away")
+pub fn x_away(mut c: Colony, mut t: Town, mut l: Land, seconds: f64, steps: u32) {
+    c.phys = 0
+    let dt = seconds / steps.to_f64()
+    for i in 0..steps.to_u64() {
+        tick(mut c, dt)
+        let _ = raise_town(mut c, mut t, dt.to_f32())
+        if has(c, F_DIRECTIVES) && i % 4 == 0 { let _ = direct(mut c, mut t, mut l, false) }
+        while c.survey >= 1.0 {
+            c.survey -= 1.0
+            if reveal(mut c, l) == NOWHERE { c.survey = 0.0 }
+        }
+    }
+}
+@export("obm_step")
+pub fn x_step(mut c: Colony, mut t: Town, mut l: Land, mut n: Nav, mut s: Swarm, mut h: Hero, i: Input, dt: f32) {
+    if i.still == 0 { step_hero(mut h, i, mut c, mut t, mut l, dt) }
+    step_swarm(mut s, mut c, mut t, mut n, mut l, h.x, h.z, dt)
+}
+@export("obm_raise") pub fn x_raise(mut c: Colony, mut t: Town, dt: f32) -> u32 { raise_town(mut c, mut t, dt) }
+@export("obm_chart") pub fn x_chart(t: Town, mut l: Land, all: bool) { chart(t, mut l, all) }
+@export("obm_props") pub fn x_props(mut k: Scatter, l: Land, x: f32, z: f32, budget: u32) -> u32 { stream_props(mut k, l, x, z, budget) }
+@export("obm_emit")
+pub fn x_emit(mut v: View, s: Swarm, c: Colony, t: Town, l: Land, k: Scatter, h: Hero, mut out: [f32]) -> u32 { emit(mut v, s, c, t, l, k, h, mut out) }
+@export("obm_pick")
+pub fn x_pick(s: Swarm, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32) -> u32 { pick_bot(s, x, y, z, ax, ay, az, reach) }
+@export("obm_cast")
+pub fn x_cast(t: Town, l: Land, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32) -> f32 { cast(t, l, x, y, z, ax, ay, az, reach) }
+
+@export("obm_see")
+pub fn x_see(t: Town, l: Land, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, reach: f32) -> f32 { see(t, l, x, y, z, ax, ay, az, reach) }
+
+@export("obm_replicate")
+pub fn x_replicate(mut c: Colony, mut h: Hero, mut s: Swarm) -> bool {
+    // Carried scrap counts. The first robot can be built anywhere.
+    for r in 0..RES_N {
+        c.stock[r] = c.stock[r].add(big(h.pack[r].to_f64()))
+        c.total[r] = c.total[r].add(big(h.pack[r].to_f64()))
+        h.pack[r] = 0.0
+    }
+    h.pack_n = 0.0
+    if !conceive(mut c) { return false }
+    s.gift += 1
+    s.gift_x = h.x + h.face.sin() * 2.2
+    s.gift_z = h.z + h.face.cos() * 2.2
+    true
+}
+@export("obm_build")
+pub fn x_build(mut c: Colony, mut t: Town, mut l: Land, kind: u32, at: u32) -> i32 {
+    if !pay_building(mut c, kind.to_u64()) { return -2 }
+    let i = order(mut c, mut t, mut l, kind.to_u64(), at)
+    if i == NOWHERE { -1 } else { i.to_i32() }
+}
+@export("obm_fits")
+pub fn x_fits(t: Town, l: Land, kind: u32, gx: u32, gz: u32, flip: bool) -> bool { fits(t, l, kind.to_u64(), gx, gz, flip) }
+@export("obm_demolish") pub fn x_demolish(mut c: Colony, mut t: Town, i: u32) -> bool { demolish(mut c, mut t, i) }
+@export("obm_learn") pub fn x_learn(mut c: Colony, i: u32) -> bool { learn(mut c, i.to_u64()) }
+@export("obm_mega") pub fn x_mega(mut c: Colony, i: u32) -> bool { start_mega(mut c, i.to_u64()) }
+@export("obm_world") pub fn x_world(mut c: Colony, i: u32) -> bool { found_world(mut c, i.to_u64()) }
+@export("obm_perk") pub fn x_perk(mut c: Colony, i: u32) -> bool { buy_perk(mut c, i.to_u64()) }
+@export("obm_collapse") pub fn x_collapse(mut c: Colony, seed: u32) -> bool { collapse(mut c, seed) }
+/// Copy a computed number out. kind: 0 building cost, 1 tech cost, 2 robot
+/// cost, 3 mega cost, 4 mega goal, 5 world cost, 6 world cap, 7 echoes,
+/// 8 robots affordable, 9 haul per trip.
+@export("obm_ask")
+pub fn x_ask(c: Colony, kind: u32, i: u32, k: u32, mut out: Num) {
+    let a = i.to_u64()
+    let b = k.to_u64()
+    out = if kind == 0 { building_cost(c, a, b) } else if kind == 1 { tech_cost(c, a, b) } else if kind == 2 { robot_cost(c, b).1 }
+        else if kind == 3 { mega_cost(c, a, b) } else if kind == 4 { mega_goal(c, a) } else if kind == 5 { world_cost(c, a) }
+        else if kind == 6 { world_cap(c, a) } else if kind == 7 { echo_yield(c) } else if kind == 8 { affordable(c) } else if kind == 9 { haulage(c, a) } else { claim_cost(c, b).1 }
+}
+@export("obm_open") pub fn x_open(c: Colony, kind: u32, i: u32) -> bool {
+    if kind == 0 { can_build(c, i.to_u64()) } else if kind == 1 { tech_open(c, i.to_u64()) } else { role_open(c, i.to_u64()) }
+}
+@export("obm_trip") pub fn x_trip(c: Colony, r: u32) -> f64 { round_trip(c, r.to_u64()) }
+
+@export("obm_direct") pub fn x_direct(mut c: Colony, mut t: Town, mut l: Land, force: bool) -> u32 { direct(mut c, mut t, mut l, force) }
+@export("obm_fate") pub fn x_fate(mut c: Colony, l: Land, mut s: Swarm, dt: f64) -> u32 { fate(mut c, l, mut s.rng, dt) }
+@export("obm_event") pub fn x_event(mut c: Colony, k: u32) -> bool { start_event(mut c, k.to_u64()) }
+@export("obm_mend") pub fn x_mend(mut c: Colony, slot: u32) -> bool { mend(mut c, slot.to_u64()) }
+@export("obm_trade") pub fn x_trade(mut c: Colony, i: u32) -> bool { trade(mut c, i.to_u64()) }
+@export("obm_claim") pub fn x_claim(mut c: Colony, l: Land, i: u32) -> bool { claim(mut c, l, i.to_u64()) }
+@export("obm_suggest") pub fn x_suggest(t: Town, l: Land, kind: u32) -> u32 { suggest(t, l, kind.to_u64()) }
+@export("obm_restat") pub fn x_restat(mut c: Colony) { restat(mut c) }

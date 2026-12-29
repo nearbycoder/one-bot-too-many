@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en" data-root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>One Bot Too Many</title>
+    <meta
+      name="description"
+      content="Build a robot. That robot helps you build another. A free 3D automation game that runs in your browser, from one bot in a scrapyard to a galaxy full of them."
+    />
+    <meta name="theme-color" content="#1c1511" />
+    <meta property="og:title" content="One Bot Too Many" />
+    <meta property="og:description" content="Build a robot. That robot helps you build another. Play free in your browser." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://nearbycoder.github.io/one-bot-too-many/" />
+    <meta property="og:image" content="https://nearbycoder.github.io/one-bot-too-many/site/card.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="./site.webmanifest" />
+    <link rel="preload" as="image" href="./site/step0.webp" />
+    <link rel="stylesheet" href="./website/site.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="mark" href="#story">One Bot <em>Too Many</em></a>
+      <nav>
+        <a href="#look">Look inside</a>
+        <a href="#speed">Speed</a>
+        <a href="#next">Roadmap</a>
+        <a href="https://github.com/nearbycoder/one-bot-too-many">Source</a>
+      </nav>
+      <a class="go" href="./play/">Play now</a>
+    </header>
+
+    <main>
+      <section id="story" aria-label="From one robot to a galaxy">
+        <div class="stage">
+          <img
+            id="poster"
+            src="./site/step0.webp"
+            alt="A small orange robot alone in a rust-coloured scrapyard"
+            width="1600"
+            height="900"
+          />
+          <canvas id="view" aria-hidden="true"></canvas>
+          <div class="shade" aria-hidden="true"></div>
+          <p class="count" aria-hidden="true"><b id="n">1</b><span id="unit">robot</span></p>
+        </div>
+        <div class="steps">
+          <article>
+            <h1>One Bot <em>Too Many</em></h1>
+            <p>You are one small robot in a very large scrapyard. You can build another one. That is the whole problem.</p>
+            <p class="act">
+              <a class="go big" href="./play/">Play now</a><span>Free, in your browser. Nothing to install.</span>
+            </p>
+          </article>
+          <article>
+            <h2>Then there are twenty</h2>
+            <p>
+              Every robot you build brings back scrap for the next one. You make the first few by hand. Soon they are better at it
+              than you are.
+            </p>
+          </article>
+          <article>
+            <h2>They start building things</h2>
+            <p>
+              Smelters, gearworks, fields of solar panels. Each load is carried by a robot you can follow, rename, poke, or
+              become.
+            </p>
+          </article>
+          <article>
+            <h2>The yard turns into a city</h2>
+            <p>Say what you want and the settlement builds, researches and repairs without you. It carries on while you sleep.</p>
+          </article>
+          <article>
+            <h2>Then it runs out of planet</h2>
+            <p>Bring back the forests, or pave the lot. Hang a ring around the world, one stage at a time, and watch it go up.</p>
+          </article>
+          <article>
+            <h2>And out of sun</h2>
+            <p>Twelve more worlds take twelve more colonies. The basket around the star is your doing.</p>
+          </article>
+          <article>
+            <h2>The last number is silly</h2>
+            <p>
+              Past ten to the thirtieth you can fold everyone back into one robot in a quiet yard. You remember. They sort of do
+              too.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="try" class="band">
+        <h2>Play it right here</h2>
+        <div class="frame">
+          <button id="embed" type="button">
+            <img
+              src="./site/yard.webp"
+              alt="A young settlement at work: robots carrying scrap past a mast, a depot and solar panels"
+              width="1600"
+              height="900"
+              loading="lazy"
+            /><span class="go big">Start the game on this page</span>
+          </button>
+        </div>
+        <p class="under">
+          It saves in this browser, and <a href="./play/">the full page</a> picks up the same save. Keyboard and mouse, Xbox pad
+          and touch all work.
+        </p>
+      </section>
+
+      <section id="look" class="band">
+        <h2>Look inside</h2>
+        <div class="tiles">
+          <figure class="wide">
+            <img
+              src="./site/city.webp"
+              alt="Thousands of robots on the streets of a large settlement"
+              width="1600"
+              height="900"
+              loading="lazy"
+            />
+            <figcaption>
+              <b>Walk through your own numbers.</b> Up to 131,072 robots are simulated one by one. The rest are counted with the
+              same rules, so nothing jumps when the crowd outgrows the screen.
+            </figcaption>
+          </figure>
+          <figure>
+            <img
+              src="./site/designer.webp"
+              alt="The robot designer with six parts and a paint picker"
+              width="1200"
+              height="900"
+              loading="lazy"
+            />
+            <figcaption>
+              <b>Redesign everybody.</b> Swap legs, arms, heads, packs, power and paint. The whole population changes with you.
+            </figcaption>
+          </figure>
+          <figure>
+            <img
+              src="./site/works.webp"
+              alt="A megastructure under construction beyond the city"
+              width="1200"
+              height="900"
+              loading="lazy"
+            />
+            <figcaption>
+              <b>Great Works take their time.</b> Twelve megastructures rise in visible stages, from a long road to a gate between
+              galaxies.
+            </figcaption>
+          </figure>
+          <figure>
+            <img
+              src="./site/night.webp"
+              alt="The settlement at night with lit windows"
+              width="1200"
+              height="900"
+              loading="lazy"
+            />
+            <figcaption>
+              <b>Go for a walk.</b> Run, slide, climb, grapple, glide and fly over twelve regions grown from a seed you choose.
+            </figcaption>
+          </figure>
+          <figure>
+            <img
+              src="./site/worlds.webp"
+              alt="A star wrapped in a lattice with colonised planets around it"
+              width="1200"
+              height="900"
+              loading="lazy"
+            />
+            <figcaption>
+              <b>Zoom all the way out.</b> One turn of the wheel takes you from a robot's shoulder to the planet, the system and
+              the galaxy.
+            </figcaption>
+          </figure>
+        </div>
+        <dl class="tally">
+          <div>
+            <dt>Buildings</dt>
+            <dd>46</dd>
+          </div>
+          <div>
+            <dt>Research</dt>
+            <dd>100 kinds, 3,174 ranks</dd>
+          </div>
+          <div>
+            <dt>Resources</dt>
+            <dd>25</dd>
+          </div>
+          <div>
+            <dt>Robot jobs</dt>
+            <dd>11</dd>
+          </div>
+          <div>
+            <dt>Eras</dt>
+            <dd>8</dd>
+          </div>
+          <div>
+            <dt>Regions</dt>
+            <dd>12</dd>
+          </div>
+          <div>
+            <dt>Great Works</dt>
+            <dd>12</dd>
+          </div>
+          <div>
+            <dt>Awards</dt>
+            <dd>45</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section id="speed" class="band">
+        <h2>How many robots is that, really?</h2>
+        <p class="lead">
+          Big numbers are easy to print. These are the three kinds of robot in the game, and what each costs per frame.
+        </p>
+        <div class="kinds">
+          <div>
+            <b>On screen</b>
+            <p>Drawn with legs, wheels and cargo, cut down to simpler shapes with distance.</p>
+          </div>
+          <div>
+            <b>Simulated</b>
+            <p>Has a place, a job, a path and an errand, whether or not you are looking.</p>
+          </div>
+          <div>
+            <b>Counted</b>
+            <p>Exists in the economy only. Uses the walking times that simulated robots really take.</p>
+          </div>
+        </div>
+        <div class="scroller">
+          <table id="bench">
+            <thead>
+              <tr>
+                <th>Population</th>
+                <th>Simulated</th>
+                <th>On screen</th>
+                <th>Simulation</th>
+                <th>Graphics</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="under" id="rig"></p>
+        <p>
+          The planet, the economy, path finding, the crowd, your own movement and the culling are written in
+          <a href="https://blood-lang.org/">Blood</a> and compiled to one 250 KB WebAssembly file. The renderer is WebGPU. Every
+          model was built from code with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>, and the sources are in
+          the repository.
+        </p>
+      </section>
+
+      <section id="next" class="band two">
+        <div>
+          <h2>What comes next</h2>
+          <ul>
+            <li>
+              <b>Longer middle.</b> A focused player can reach the first Singularity in an evening. The Orbital and Stellar eras
+              deserve more to do.
+            </li>
+            <li><b>More building shapes.</b> District styles that differ by region.</li>
+            <li>
+              <b>Shared yards.</b> The simulation is kept apart from the screen, so a server could run it. There is no server yet.
+            </li>
+            <li><b>Cloud saves.</b> Until then, export a save file to move it.</li>
+          </ul>
+        </div>
+        <div>
+          <h2>What changed</h2>
+          <h3>1.0.0 <time datetime="2026-12-29">29 December 2026</time></h3>
+          <ul>
+            <li>First public release: eight eras, one planet, twelve colonies, one galaxy.</li>
+            <li>Standard, Relaxed, Hard Vacuum, Speedrun and Sandbox runs.</li>
+            <li>Photo mode, time-lapse and milestone cards.</li>
+            <li>Keyboard, gamepad and touch controls.</li>
+          </ul>
+          <p><a href="https://github.com/nearbycoder/one-bot-too-many/blob/main/CHANGELOG.md">Full changelog</a></p>
+        </div>
+      </section>
+
+      <section class="last band">
+        <h2>There is one robot in the yard.</h2>
+        <a class="go big" href="./play/">Fix that</a>
+      </section>
+    </main>
+
+    <footer>
+      <p>Free and open source under the MIT licence. No accounts, no tracking, no ads.</p>
+      <p>
+        <a href="https://github.com/nearbycoder/one-bot-too-many">Source on GitHub</a>
+        <a href="https://github.com/nearbycoder/one-bot-too-many/issues">Report a problem</a>
+        <a href="https://github.com/nearbycoder/one-bot-too-many/blob/main/THIRD_PARTY.md">Credits</a>
+      </p>
+    </footer>
+    <script type="module" src="./website/main.ts"></script>
+  </body>
+</html>

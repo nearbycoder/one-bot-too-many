@@ -1,0 +1,103 @@
+namespace otm
+
+priv fn fresh() -> Colony {
+    let c = zero_colony()
+    begin_colony(mut c, 11)
+    c.phys = 0
+    for r in 0..5u64 { c.trip[r] = 60.0 }
+    c
+}
+priv fn near(a: f64, b: f64, tol: f64) -> bool { (a - b).abs() <= tol * (a.abs() + b.abs() + 1e-12) }
+
+test "shares always add up to the population" {
+    let c = fresh()
+    for t in 0..TECH_N { c.rank[t] = 1.0 }
+    restat(mut c)
+    for n in 0..300u64 {
+        c.pop = big((n * n).to_f64())
+        muster(mut c)
+        let sum: f64 = 0.0
+        for j in 0..ROLE_N { sum += c.crew[j].n() }
+        assert sum == (n * n).to_f64()
+    }
+}
+
+test "machines conserve material" {
+    let c = fresh()
+    c.rank[7] = 1.0
+    restat(mut c)
+    c.pop = ZERO
+    c.built[B_SMELTER] = 4.0
+    c.built[B_SOLAR] = 40.0
+    c.built[B_DEPOT] = 30.0
+    restat(mut c)
+    c.stock[R_ORE] = big(5000.0)
+    for _ in 0..2000u64 { tick(mut c, 0.25) }
+    let ore = c.stock[R_ORE].f()
+    let plate = c.stock[R_PLATE].f()
+    assert plate > 100.0
+    assert near(ore + plate * 2.0, 5000.0, 1e-9)
+}
+
+test "robots cost exactly what they cost" {
+    let c = fresh()
+    c.built[B_CRADLE] = 3.0
+    c.built[B_MAST] = 20.0
+    c.built[B_SOLAR] = 20.0
+    restat(mut c)
+    c.phys = 1
+    c.stock[R_SCRAP] = big(390.0)
+    for _ in 0..4000u64 { tick(mut c, 0.25) }
+    let spent = 390.0 - c.stock[R_SCRAP].f()
+    assert c.pop.f() >= 5.0
+    assert near(spent, (c.pop.f() + c.nursery) * 10.0, 1e-6)
+}
+
+test "a long absence earns what steady play earns" {
+    let a = fresh()
+    a.pop = big(40.0)
+    a.cap = big(40.0)
+    a.built[B_SOLAR] = 6.0
+    a.built[B_DEPOT] = 200.0
+    a.built[B_ORERIG] = 5.0
+    a.built[B_SMELTER] = 5.0
+    a.rank[7] = 1.0
+    restat(mut a)
+    let b = a.clone()
+    for _ in 0..14400u64 { tick(mut a, 0.25) }
+    for _ in 0..720u64 { tick(mut b, 5.0) }
+    assert near(a.total[R_SCRAP].f(), b.total[R_SCRAP].f(), 0.01)
+    assert near(a.total[R_PLATE].f(), b.total[R_PLATE].f(), 0.02)
+}
+
+test "signal is a hard ceiling" {
+    let c = fresh()
+    c.built[B_CRADLE] = 50.0
+    c.built[B_DEPOT] = 90.0
+    restat(mut c)
+    for _ in 0..3000u64 {
+        c.stock[R_SCRAP] = c.store
+        tick(mut c, 0.25)
+        assert !c.pop.gt(c.cap)
+    }
+    assert c.pop.n() == c.cap.n()
+}
+
+test "the economy keeps going past the end of f64" {
+    let c = fresh()
+    for t in 0..TECH_N { c.rank[t] = TECH[t * TECH_STRIDE + 2] }
+    c.echoes = power(10.0, 200.0)
+    c.built[B_CRADLE] = 200.0
+    c.built[B_MAST] = 300.0
+    restat(mut c)
+    c.pop = power(10.0, 306.0)
+    c.cap = power(10.0, 400.0)
+    let before = c.pop
+    for _ in 0..50u64 {
+        for r in 0..RES_N { c.stock[r] = power(10.0, 500.0) }
+        c.store = power(10.0, 501.0)
+        tick(mut c, 1.0)
+    }
+    assert c.pop.gt(before)
+    assert !c.pop.m.is_nan()
+}

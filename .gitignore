@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+.tools/
+.blood/
+**/target/
+.env*
+*.log
+.DS_Store
+.vscode/

@@ -1,0 +1,460 @@
+/// The planet. Height, colour and biome are pure functions of position and
+/// seed. Only the home region keeps state: a 2 m lattice the player can dig.
+namespace otm
+
+pub const HOME: f32 = 320.0
+pub const LAT: u64 = 321
+pub const LAT_CELLS: u64 = 103041
+pub const MAP_BYTES: u64 = 409600
+pub const DEPOSITS: u64 = 28
+pub const SITES: u64 = 36
+pub const WATER: f32 = -7.0
+
+pub const BIO_SCRAP: u32 = 0
+pub const BIO_RUST: u32 = 1
+pub const BIO_CRYSTAL: u32 = 2
+pub const BIO_VERDANT: u32 = 3
+pub const BIO_FROZEN: u32 = 4
+pub const BIO_MAGNET: u32 = 5
+pub const BIO_GRAVE: u32 = 6
+pub const BIO_PEAKS: u32 = 7
+pub const BIO_OCEAN: u32 = 8
+pub const BIO_METRO: u32 = 9
+pub const BIO_HOLLOW: u32 = 10
+pub const BIO_BROKEN: u32 = 11
+
+@repr(C)
+pub struct Land {
+    seed: u32
+    planet: u32
+    ready: u32
+    edits: u32
+    turn: f32
+    green: f32
+    dep_x: [f32; 28]
+    dep_z: [f32; 28]
+    dep_res: [u32; 28]
+    dep_dug: [f32; 28]
+    site_x: [f32; 36]
+    site_z: [f32; 36]
+    site_y: [f32; 36]
+    site_res: [u32; 36]
+    site_bio: [u32; 36]
+    cut: [f32; 103041]
+    h: [f32; 103041]
+    map: [u8; 409600]
+}
+
+const MID: [u32; 6] = [BIO_VERDANT, BIO_CRYSTAL, BIO_GRAVE, BIO_PEAKS, BIO_FROZEN, BIO_MAGNET]
+const FAR: [u32; 4] = [BIO_OCEAN, BIO_METRO, BIO_HOLLOW, BIO_BROKEN]
+const MID_RES: [u64; 6] = [R_BIOMASS, R_CRYSTAL, R_RELIC, R_ORE, R_ICE, R_GRAVITON]
+const FAR_RES: [u64; 4] = [R_BIOMASS, R_RELIC, R_CRYSTAL, R_GRAVITON]
+
+@derive(Copy)
+pub struct Spot { a: u32, b: u32, t: f32, inner: f32, c: u32, d: u32, u: f32, r: f32 }
+
+/// Which biomes meet here and how much of each. Two rings of sectors around
+/// the scrapyard, with borders pushed about by noise.
+pub fn where_is(x: f32, z: f32, seed: u32, spin: f32) -> Spot {
+    let wx = x + noise(x * 0.0019, z * 0.0019, seed + 40) * 210.0
+    let wz = z + noise(x * 0.0019, z * 0.0019, seed + 41) * 210.0
+    let r = len2(wx, wz)
+    let ang = (wz.atan2(wx) + spin) / TAU
+    let turnf = ang - ang.floor()
+    let m = turnf * 6.0
+    let mi = m.floor().to_u32() % 6
+    let mf = m - m.floor()
+    let f = turnf * 4.0
+    let fi = f.floor().to_u32() % 4
+    let ff = f - f.floor()
+    Spot {
+        a: MID[mi.to_u64()], b: MID[((mi + 1) % 6).to_u64()], t: ease(0.88, 1.0, mf),
+        c: FAR[fi.to_u64()], d: FAR[((fi + 1) % 4).to_u64()], u: ease(0.88, 1.0, ff),
+        inner: ease(300.0, 480.0, r), r,
+    }
+}
+
+/// Distance to the nearest jittered cell centre, and that cell's hash.
+priv fn cells(x: f32, z: f32, seed: u32) -> (f32, u32) {
+    let ix = x.floor().to_i32()
+    let iz = z.floor().to_i32()
+    let best: f32 = 9.0
+    let id: u32 = 0
+    for j in 0..3i32 {
+        for i in 0..3i32 {
+            let cx = ix + i - 1
+            let cz = iz + j - 1
+            let h = hash2(cx, cz, seed)
+            let px = cx.to_f32() + 0.2 + unit(h) * 0.6
+            let pz = cz.to_f32() + 0.2 + unit(hash1(h)) * 0.6
+            let d = len2(px - x, pz - z)
+            if d < best {
+                best = d
+                id = h
+            }
+        }
+    }
+    (best, id)
+}
+
+priv fn relief(kind: u32, x: f32, z: f32, s: u32) -> f32 {
+    if kind == BIO_SCRAP {
+        return fbm(x * 0.011, z * 0.011, 4, s) * 5.0 + noise(x * 0.05, z * 0.05, s + 9).abs() * 1.4
+    }
+    if kind == BIO_RUST {
+        let base = fbm(x * 0.0045, z * 0.0045, 4, s + 11) * 22.0
+        let shelf = (base / 5.0).floor() * 5.0
+        return mix(base, shelf + ease(0.55, 1.0, (base - shelf) / 5.0) * 5.0, 0.8) + 4.0
+    }
+    if kind == BIO_CRYSTAL {
+        let w = x + noise(x * 0.006, z * 0.006, s + 3) * 60.0
+        let dune = 1.0 - noise(w * 0.011, z * 0.0045, s + 21).abs()
+        return dune * dune * 17.0 + fbm(x * 0.003, z * 0.003, 3, s + 23) * 16.0 + 2.0
+    }
+    if kind == BIO_VERDANT {
+        return fbm(x * 0.0036, z * 0.0036, 5, s + 31) * 46.0 + 3.0
+    }
+    if kind == BIO_FROZEN {
+        let n = fbm(x * 0.0026, z * 0.0026, 4, s + 41)
+        return ease(-0.12, 0.05, n) * 34.0 + ease(0.12, 0.24, n) * 40.0 + fbm(x * 0.02, z * 0.02, 3, s + 43) * 4.0
+    }
+    if kind == BIO_MAGNET {
+        let n = fbm(x * 0.0052, z * 0.0052, 3, s + 51)
+        return ease(0.06, 0.1, n) * 26.0 + ease(0.2, 0.235, n) * 24.0 + fbm(x * 0.017, z * 0.017, 3, s + 53) * 3.0 + 2.0
+    }
+    if kind == BIO_GRAVE {
+        let (d, id) = cells(x * 0.006, z * 0.006, s + 61)
+        let big_one = 0.18 + unit(id) * 0.2
+        let bowl = ease(0.0, big_one, d) * 15.0 - 15.0 + (1.0 - ease(0.0, 0.09, (d - big_one).abs())) * 5.0
+        return bowl + fbm(x * 0.008, z * 0.008, 4, s + 63) * 11.0 + 9.0
+    }
+    if kind == BIO_PEAKS {
+        let n = ridge(x * 0.0021, z * 0.0021, 6, s + 71)
+        return n * n * 205.0 - 6.0
+    }
+    if kind == BIO_OCEAN {
+        let n = fbm(x * 0.0034, z * 0.0034, 4, s + 81)
+        return n * 60.0 - 21.0
+    }
+    if kind == BIO_METRO {
+        let gx = (x * 0.0167).fract().abs()
+        let gz = (z * 0.0167).fract().abs()
+        let canal = lo(lo(gx, 1.0 - gx), lo(gz, 1.0 - gz))
+        return 14.0 - (1.0 - ease(0.03, 0.05, canal)) * 3.0 + fbm(x * 0.002, z * 0.002, 2, s + 91) * 8.0
+    }
+    if kind == BIO_HOLLOW {
+        let (d, id) = cells(x * 0.0075, z * 0.0075, s + 101)
+        let rim = 0.16 + unit(id) * 0.2
+        return ease(rim * 0.72, rim, d) * 78.0 - 60.0 + fbm(x * 0.007, z * 0.007, 4, s + 103) * 13.0
+    }
+    // Slabs of ground that no longer agree about sea level.
+    let (d, id) = cells(x * 0.011 + noise(x * 0.01, z * 0.01, s + 113) * 0.3, z * 0.011, s + 111)
+    unit(id) * unit(id) * 74.0 + 4.0 - ease(0.32, 0.6, d) * 14.0 + fbm(x * 0.03, z * 0.03, 2, s + 117) * 2.0
+}
+
+priv fn wild(x: f32, z: f32, s: u32, spin: f32) -> f32 {
+    let k = where_is(x, z, s, spin)
+    let y: f32 = 0.0
+    if k.inner < 1.0 { y += relief(BIO_SCRAP, x, z, s) * (1.0 - k.inner) }
+    if k.inner <= 0.0 { return y }
+    let mid = ease(700.0, 900.0, k.r)
+    let far = ease(1850.0, 2080.0, k.r)
+    let sea = ease(3350.0, 3750.0, k.r)
+    let v: f32 = 0.0
+    if mid < 1.0 { v += relief(BIO_RUST, x, z, s) * (1.0 - mid) }
+    let wm = mid * (1.0 - far)
+    if wm > 0.0 {
+        let p = relief(k.a, x, z, s)
+        if k.t > 0.0 { p = mix(p, relief(k.b, x, z, s), k.t) }
+        v += p * wm
+    }
+    let wf = far * (1.0 - sea)
+    if wf > 0.0 {
+        let p = relief(k.c, x, z, s)
+        if k.u > 0.0 { p = mix(p, relief(k.d, x, z, s), k.u) }
+        v += p * wf
+    }
+    if sea > 0.0 { v += (relief(BIO_OCEAN, x, z, s) - 16.0) * sea }
+    y + v * k.inner
+}
+
+/// The dominant biome, for colour, props, weather and names.
+pub fn biome(l: Land, x: f32, z: f32) -> u32 {
+    let k = where_is(x, z, l.seed, l.turn)
+    if k.inner < 0.5 { return BIO_SCRAP }
+    if k.r < 800.0 { return BIO_RUST }
+    if k.r < 1965.0 { return if k.t > 0.5 { k.b } else { k.a } }
+    if k.r < 3550.0 { return if k.u > 0.5 { k.d } else { k.c } }
+    BIO_OCEAN
+}
+
+/// Undisturbed height, with a level pad under every site.
+pub fn height(l: Land, x: f32, z: f32) -> f32 {
+    let y = wild(x, z, l.seed, l.turn)
+    let r = len2(x, z)
+    if r < HOME * 1.5 {
+        // A city wants gentle ground.
+        y *= mix(0.12, 1.0, ease(24.0, 420.0, r))
+        return y
+    }
+    if l.ready == 0 { return y }
+    for i in 0..SITES {
+        let dx = x - l.site_x[i]
+        let dz = z - l.site_z[i]
+        let d = dx * dx + dz * dz
+        if d < 3600.0 { return mix(l.site_y[i], y, ease(26.0, 60.0, d.sqrt())) }
+    }
+    y
+}
+
+/// A hair inside the border: any closer and adding HOME rounds up to a cell
+/// that does not exist.
+@inline pub fn at_home(x: f32, z: f32) -> bool {
+    let e: f32 = HOME - 0.01
+    x > 0.0 - e && x < e && z > 0.0 - e && z < e
+}
+@inline priv fn lat(ix: u64, iz: u64) -> u64 { iz * LAT + ix }
+
+/// The ground as drawn: the lattice at home, the function elsewhere.
+pub fn ground(l: Land, x: f32, z: f32) -> f32 {
+    if !at_home(x, z) { return height(l, x, z) }
+    let gx = (x + HOME) * 0.5
+    let gz = (z + HOME) * 0.5
+    let ix = gx.to_u32().to_u64()
+    let iz = gz.to_u32().to_u64()
+    let u = gx - ix.to_f32()
+    let v = gz - iz.to_f32()
+    let i = lat(ix, iz)
+    // Split along the same diagonal as the mesh.
+    if u + v < 1.0 { return l.h[i] + (l.h[i + 1] - l.h[i]) * u + (l.h[i + LAT] - l.h[i]) * v }
+    l.h[i + LAT + 1] + (l.h[i + LAT] - l.h[i + LAT + 1]) * (1.0 - u) + (l.h[i + 1] - l.h[i + LAT + 1]) * (1.0 - v)
+}
+
+priv fn settle(mut l: Land) {
+    let s: u32 = hash1(l.seed ^ 0x51F0)
+    let kinds: [u64; 28] = [
+        R_SCRAP, R_SCRAP, R_SCRAP, R_ORE, R_COPPER, R_SCRAP, R_ORE, R_SCRAP, R_CARBON, R_SILICON,
+        R_SCRAP, R_COPPER, R_ORE, R_SCRAP, R_CARBON, R_SCRAP, R_COPPER, R_ORE, R_SILICON, R_SCRAP,
+        R_CARBON, R_COPPER, R_ORE, R_SCRAP, R_SILICON, R_CARBON, R_ORE, R_SCRAP,
+    ]
+    let base = roll(mut s) * TAU
+    for i in 0..DEPOSITS {
+        let k = i.to_f32()
+        let a = base + k * 2.39996 + (roll(mut s) - 0.5) * 0.3
+        let r = 34.0 + k.sqrt() * 41.0 + roll(mut s) * 9.0
+        // Sit in the middle of a city block so streets stay clear.
+        l.dep_x[i] = ((a.cos() * r) / 44.0).round() * 44.0
+        l.dep_z[i] = ((a.sin() * r) / 44.0).round() * 44.0
+        l.dep_res[i] = kinds[i].to_u32()
+        l.dep_dug[i] = 0.0
+        let tries: u32 = 0
+        while tries < 90 && taken(l, i) {
+            let b = a + tries.to_f32() * 0.61
+            let q = r + tries.to_f32() * 2.3
+            l.dep_x[i] = ((b.cos() * q) / 44.0).round() * 44.0
+            l.dep_z[i] = ((b.sin() * q) / 44.0).round() * 44.0
+            tries += 1
+        }
+    }
+    for i in 0..SITES {
+        let inside = i < 18
+        let sector = if inside { i / 3 } else { (i - 18) % 4 }
+        let slot = if inside { i % 3 } else { (i - 18) / 4 }
+        let n = if inside { 6.0f32 } else { 4.0f32 }
+        let a = (sector.to_f32() + 0.2 + slot.to_f32() * 0.17 + roll(mut s) * 0.08) / n * TAU - l.turn
+        let r = if inside { 960.0 + slot.to_f32() * 310.0 + roll(mut s) * 120.0 } else { 2180.0 + slot.to_f32() * 270.0 + roll(mut s) * 90.0 }
+        l.site_x[i] = a.cos() * r
+        l.site_z[i] = a.sin() * r
+        l.site_bio[i] = biome(l, l.site_x[i], l.site_z[i])
+        l.site_res[i] = (if inside { MID_RES[sector] } else { FAR_RES[sector] }).to_u32()
+        l.site_y[i] = hi(WATER + 3.0, wild(l.site_x[i], l.site_z[i], l.seed, l.turn))
+    }
+}
+priv fn taken(l: Land, i: u64) -> bool {
+    if l.dep_x[i].abs() < 30.0 && l.dep_z[i].abs() < 30.0 { return true }
+    if l.dep_x[i].abs() > 280.0 || l.dep_z[i].abs() > 280.0 { return true }
+    for j in 0..i {
+        if l.dep_x[j] == l.dep_x[i] && l.dep_z[j] == l.dep_z[i] { return true }
+    }
+    false
+}
+
+pub fn begin_land(mut l: Land, seed: u32, planet: u32) {
+    l.seed = seed ^ planet.wrapping_mul(7919)
+    l.planet = planet
+    l.ready = 0
+    l.turn = unit(hash1(l.seed + 5)) * TAU
+    settle(mut l)
+    l.ready = 1
+    refresh(mut l)
+}
+
+/// Rebuild the lattice from the function plus whatever was dug.
+pub fn refresh(mut l: Land) {
+    for iz in 0..LAT {
+        for ix in 0..LAT {
+            let x = ix.to_f32() * 2.0 - HOME
+            let z = iz.to_f32() * 2.0 - HOME
+            let i = lat(ix, iz)
+            l.h[i] = height(l, x, z) + l.cut[i]
+        }
+    }
+    l.edits += 1
+}
+
+/// mode 0 digs, 1 raises, 2 levels to y. Returns the volume moved in cubic metres.
+pub fn dig(mut l: Land, x: f32, z: f32, radius: f32, amount: f32, mode: u32, y: f32) -> f32 {
+    if !at_home(x, z) { return 0.0 }
+    let moved: f32 = 0.0
+    let x0 = limit((x - radius + HOME) * 0.5, 1.0, 319.0).to_u32().to_u64()
+    let x1 = limit((x + radius + HOME) * 0.5 + 1.0, 1.0, 319.0).to_u32().to_u64()
+    let z0 = limit((z - radius + HOME) * 0.5, 1.0, 319.0).to_u32().to_u64()
+    let z1 = limit((z + radius + HOME) * 0.5 + 1.0, 1.0, 319.0).to_u32().to_u64()
+    for iz in z0..=z1 {
+        for ix in x0..=x1 {
+            let d = len2(ix.to_f32() * 2.0 - HOME - x, iz.to_f32() * 2.0 - HOME - z)
+            if d >= radius { continue }
+            let w = 1.0 - ease(radius * 0.35, radius, d)
+            let i = lat(ix, iz)
+            let delta = if mode == 0 { 0.0 - amount * w } else if mode == 1 { amount * w } else { (y - l.h[i]) * lo(1.0, amount * w) }
+            let next = limit(l.cut[i] + delta, -46.0, 46.0)
+            let real = next - l.cut[i]
+            l.cut[i] = next
+            l.h[i] += real
+            moved += real.abs() * 4.0
+        }
+    }
+    if moved > 0.0 { l.edits += 1 }
+    moved
+}
+
+/// Level a rectangle for a building and blend its edges.
+pub fn terrace(mut l: Land, x: f32, z: f32, w: f32, d: f32) -> f32 {
+    let y = ground(l, x, z)
+    let x0 = limit((x - w - 4.0 + HOME) * 0.5, 0.0, 320.0).to_u32().to_u64()
+    let x1 = limit((x + w + 4.0 + HOME) * 0.5, 0.0, 320.0).to_u32().to_u64()
+    let z0 = limit((z - d - 4.0 + HOME) * 0.5, 0.0, 320.0).to_u32().to_u64()
+    let z1 = limit((z + d + 4.0 + HOME) * 0.5, 0.0, 320.0).to_u32().to_u64()
+    for iz in z0..=z1 {
+        for ix in x0..=x1 {
+            let ox = (ix.to_f32() * 2.0 - HOME - x).abs() - w
+            let oz = (iz.to_f32() * 2.0 - HOME - z).abs() - d
+            let t = 1.0 - ease(0.6, 4.4, hi(ox, oz))
+            let i = lat(ix, iz)
+            let step = (y - l.h[i]) * t
+            l.cut[i] += step
+            l.h[i] += step
+        }
+    }
+    l.edits += 1
+    y
+}
+
+const GROUND: [f32; 36] = [
+    0.56, 0.36, 0.25,
+    0.63, 0.33, 0.20,
+    0.86, 0.69, 0.50,
+    0.27, 0.45, 0.20,
+    0.83, 0.90, 0.95,
+    0.36, 0.31, 0.38,
+    0.45, 0.41, 0.36,
+    0.40, 0.39, 0.38,
+    0.80, 0.74, 0.55,
+    0.60, 0.61, 0.58,
+    0.30, 0.26, 0.24,
+    0.16, 0.20, 0.27,
+]
+const CLIFF: [f32; 36] = [
+    0.36, 0.23, 0.18,
+    0.42, 0.22, 0.16,
+    0.66, 0.42, 0.33,
+    0.38, 0.34, 0.27,
+    0.48, 0.60, 0.70,
+    0.22, 0.20, 0.27,
+    0.29, 0.26, 0.24,
+    0.29, 0.28, 0.29,
+    0.55, 0.47, 0.36,
+    0.38, 0.39, 0.39,
+    0.18, 0.15, 0.17,
+    0.10, 0.42, 0.44,
+]
+
+priv fn paint(l: Land, x: f32, z: f32, y: f32, up: f32, k: Spot) -> u32 {
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    let grain = noise(x * 0.035, z * 0.035, l.seed + 77) * 0.5 + noise(x * 0.15, z * 0.15, l.seed + 78) * 0.3
+    let mid = ease(700.0, 900.0, k.r)
+    let far = ease(1850.0, 2080.0, k.r)
+    let sea = ease(3350.0, 3750.0, k.r)
+    let ids: [u32; 7] = [BIO_SCRAP, BIO_RUST, k.a, k.b, k.c, k.d, BIO_OCEAN]
+    let ws: [f32; 7] = [
+        1.0 - k.inner, k.inner * (1.0 - mid),
+        mid * (1.0 - far) * (1.0 - k.t), mid * (1.0 - far) * k.t,
+        far * (1.0 - sea) * (1.0 - k.u), far * (1.0 - sea) * k.u, sea,
+    ]
+    let rocky = 1.0 - ease(0.72, 0.9, up + grain * 0.06)
+    for i in 0..7u64 {
+        let w = ws[i]
+        if w <= 0.001 { continue }
+        let c = ids[i].to_u64() * 3
+        let snow = if ids[i] == BIO_PEAKS { ease(62.0, 96.0, y + grain * 26.0) * (1.0 - rocky * 0.8) } else { 0.0f32 }
+        r += w * mix(mix(GROUND[c], CLIFF[c], rocky), 0.93, snow)
+        g += w * mix(mix(GROUND[c + 1], CLIFF[c + 1], rocky), 0.95, snow)
+        b += w * mix(mix(GROUND[c + 2], CLIFF[c + 2], rocky), 0.98, snow)
+    }
+    // Wet sand by the water, darker below it.
+    let shore = 1.0 - ease(WATER, WATER + 2.6, y)
+    let dark = 1.0 - shore * 0.32 - (1.0 - ease(WATER - 18.0, WATER, y)) * 0.4
+    let tone = (1.0 + grain * 0.16) * dark
+    let fertile = (1.0 - rocky) * ease(WATER + 0.3, WATER + 2.0, y)
+    pack(r * tone, g * tone, b * tone, fertile)
+}
+
+@inline priv fn snorm(x: f32) -> u32 { (limit(x, -1.0, 1.0) * 127.0).round().to_i32().to_u32() & 255 }
+
+/// 33 x 33 vertices then a skirt on each edge. Three words each: height bits,
+/// packed normal, packed colour with fertility in alpha.
+pub fn tile(l: Land, x0: f32, z0: f32, size: f32, mut out: [u32]) -> f32 {
+    if out.len() < 3663 { return 0.0 }
+    let step = size / 32.0
+    let hs: [f32; 1225] = [0.0f32; 1225]
+    let top: f32 = -999.0
+    for j in 0..35u64 {
+        for i in 0..35u64 {
+            let x = x0 + (i.to_f32() - 1.0) * step
+            let z = z0 + (j.to_f32() - 1.0) * step
+            let y = if at_home(x, z) { ground(l, x, z) } else { height(l, x, z) }
+            hs[j * 35 + i] = y
+            top = hi(top, y)
+        }
+    }
+    let o: u64 = 0
+    for j in 0..33u64 {
+        for i in 0..33u64 {
+            let c = (j + 1) * 35 + i + 1
+            let nx = hs[c - 1] - hs[c + 1]
+            let nz = hs[c - 35] - hs[c + 35]
+            let ny = 2.0 * step
+            let m = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+            let x = x0 + i.to_f32() * step
+            let z = z0 + j.to_f32() * step
+            out[o] = hs[c].to_bits()
+            out[o + 1] = snorm(nx * m) | (snorm(ny * m) << 8) | (snorm(nz * m) << 16)
+            out[o + 2] = paint(l, x, z, hs[c], ny * m, where_is(x, z, l.seed, l.turn))
+            o += 3
+        }
+    }
+    let drop = 1.0 + step * 2.2
+    for e in 0..4u64 {
+        for i in 0..33u64 {
+            let v = if e == 0 { i } else if e == 1 { 32 * 33 + i } else if e == 2 { i * 33 } else { i * 33 + 32 }
+            out[o] = (f32.from_bits(out[v * 3]) - drop).to_bits()
+            out[o + 1] = out[v * 3 + 1]
+            out[o + 2] = out[v * 3 + 2]
+            o += 3
+        }
+    }
+    top
+}
+

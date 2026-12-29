@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The pinned compiler, run from the engine package.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+bin=${BLOOD_BIN:-"$root/.tools/bloodshot/.toolchain/blood-0.0.23-f3fc22cb0/bin/blood"}
+[[ -x "$bin" ]] || { echo "Run npm run setup first." >&2; exit 1; }
+cd "$root/engine"
+exec "$bin" "$@"

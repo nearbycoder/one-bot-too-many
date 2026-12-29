@@ -1,0 +1,72 @@
+{
+  "rig": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+  "gpu": "amd",
+  "view": "1920 × 1080, High quality",
+  "date": "2026-12-29",
+  "rows": [
+    {
+      "population": "100",
+      "simulated": 100,
+      "drawn": 46,
+      "sim": 0.4,
+      "draw": 1.4,
+      "gpu": 1.56
+    },
+    {
+      "population": "1,000",
+      "simulated": 1000,
+      "drawn": 451,
+      "sim": 0.6,
+      "draw": 1.2,
+      "gpu": 1.58
+    },
+    {
+      "population": "10,000",
+      "simulated": 10000,
+      "drawn": 4854,
+      "sim": 2.4,
+      "draw": 0.6,
+      "gpu": 1.74
+    },
+    {
+      "population": "50,000",
+      "simulated": 50003,
+      "drawn": 23452,
+      "sim": 4.1,
+      "draw": 1.3,
+      "gpu": 2.53
+    },
+    {
+      "population": "131,072",
+      "simulated": 131069,
+      "drawn": 61651,
+      "sim": 8.3,
+      "draw": 2.8,
+      "gpu": 5.31
+    },
+    {
+      "population": "1 million",
+      "simulated": 131072,
+      "drawn": 60367,
+      "sim": 8.5,
+      "draw": 2.8,
+      "gpu": 4.85
+    },
+    {
+      "population": "1 billion",
+      "simulated": 131072,
+      "drawn": 59441,
+      "sim": 10.5,
+      "draw": 3.4,
+      "gpu": 7.06
+    },
+    {
+      "population": "10^30",
+      "simulated": 131072,
+      "drawn": 58994,
+      "sim": 8.6,
+      "draw": 2.8,
+      "gpu": 4.6
+    }
+  ]
+}
