@@ -43,6 +43,7 @@ export class Controls {
   padHeld = new Set<string>();
   private repeat = 0;
   constructor(el: HTMLElement) {
+    if (matchMedia('(pointer: coarse)').matches) this.use('touch');
     addEventListener('keydown', (e) => {
       if (
         e.target instanceof HTMLInputElement ||

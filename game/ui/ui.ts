@@ -749,7 +749,7 @@ export class Interface implements Ui {
       s =
         g.tool.kind === 'dig'
           ? k('Hold the mouse button to work. Right-drag to look.', 'Hold X to work', 'Hold Work')
-          : k('Click to place, R to turn', 'X to place', 'Tap to place');
+          : k('Click to place, R to turn', 'X to place', 'Tap a spot, then Place here');
     else if (g.w.cam.overhead) s = '';
     else if (H.near_kind === 1) {
       const t = e.town,

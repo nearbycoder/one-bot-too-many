@@ -18,7 +18,7 @@
     "test": "node tests/engine.mjs && node tests/physical.mjs",
     "test:blood": "tools/blood test",
     "test:play": "node tests/play.mjs",
-    "test:features": "node tests/features.mjs early && node tests/features.mjs saves && node tests/features.mjs late && node tests/features.mjs end",
+    "test:features": "node tests/features.mjs early && node tests/features.mjs saves && node tests/features.mjs late && node tests/features.mjs end && node tests/features.mjs touch",
     "test:site": "node tests/site.mjs",
     "bench": "node benchmarks/swarm.mjs",
     "bench:render": "node benchmarks/render.mjs",

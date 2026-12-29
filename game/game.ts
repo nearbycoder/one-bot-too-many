@@ -619,6 +619,7 @@ export class Game {
       cam.shake = this.set.shake ? cam.shake : 0;
     }
     const s0 = performance.now();
+    this.lean();
     this.ghost();
     e.chart();
     w.draw(dt);
@@ -780,12 +781,34 @@ export class Game {
     return [v[0] / l, v[1] / l, v[2] / l];
   }
   /** Where the pointer (or the middle of the screen) meets the ground. */
+  /** Where the tool points: under the mouse, the last spot tapped, or straight ahead. */
   spot(): V3 | null {
-    const p = this.pad,
-      cam = this.w.cam,
-      use = p.device === 'keys' && !document.pointerLockElement,
-      x = use ? p.pointer.x : innerWidth / 2,
-      y = use ? p.pointer.y : innerHeight * 0.46,
+    if (this.pad.device === 'touch' && this.pinned) return this.pinned;
+    const use = this.pad.device === 'keys' && !document.pointerLockElement;
+    return use ? this.under(this.pad.pointer.x, this.pad.pointer.y) : this.under(innerWidth / 2, innerHeight * 0.42);
+  }
+  private pinned: V3 | null = null;
+  private stepBack: { want: number; pitch: number } | null = null;
+  /** With a tool out the camera rises for a better look, and comes back down after. */
+  private lean() {
+    const cam = this.w.cam;
+    if (this.tool && !this.stepBack) {
+      this.stepBack = { want: cam.want, pitch: cam.pitch };
+      this.pinned = null;
+      if (cam.want < 24) {
+        cam.want = 24;
+        cam.pitch = Math.max(cam.pitch, 0.62);
+      }
+    } else if (!this.tool && this.stepBack) {
+      if (Math.abs(cam.want - 24) < 0.5) {
+        cam.want = this.stepBack.want;
+        cam.pitch = this.stepBack.pitch;
+      }
+      this.stepBack = this.pinned = null;
+    }
+  }
+  private under(x: number, y: number): V3 | null {
+    const cam = this.w.cam,
       d = this.w.r.ray(x, y);
     let t = 1;
     const e = this.e;
@@ -815,9 +838,28 @@ export class Game {
     const b = BUILDINGS[t.id],
       w = t.flip ? b.d : b.w,
       d = t.flip ? b.w : b.d,
-      gx = Math.round((p[0] + 322) / 4 - w / 2),
-      gz = Math.round((p[2] + 322) / 4 - d / 2),
-      ok = gx > 0 && gz > 0 && gx < 158 && gz < 158 && this.e.fits(t.id, gx, gz, t.flip);
+      fx = (p[0] + 322) / 4 - w / 2,
+      fz = (p[2] + 322) / 4 - d / 2,
+      fits = (x: number, z: number) => x > 0 && z > 0 && x < 158 && z < 158 && this.e.fits(t.id, x, z, t.flip);
+    let gx = Math.round(fx),
+      gz = Math.round(fz),
+      ok = fits(gx, gz);
+    // Slide to the nearest plot that works, within three cells.
+    if (!ok) {
+      let best = 13;
+      const x0 = gx,
+        z0 = gz;
+      for (let x = x0 - 3; x <= x0 + 3; x++)
+        for (let z = z0 - 3; z <= z0 + 3; z++) {
+          const far = (x - fx) ** 2 + (z - fz) ** 2;
+          if (far < best && fits(x, z)) {
+            best = far;
+            gx = x;
+            gz = z;
+            ok = true;
+          }
+        }
+    }
     v.ghost = 1;
     v.ghost_kind = t.id;
     v.ghost_x = -322 + (gx + w / 2) * 4;
@@ -878,6 +920,10 @@ export class Game {
         continue;
       }
       if (this.w.cam.space > 0) continue;
+      if (this.tool && this.pad.device === 'touch') {
+        this.pinned = this.under(q.x, q.y);
+        continue;
+      }
       if (this.tool?.kind === 'build') {
         this.place();
         continue;

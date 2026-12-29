@@ -1,6 +1,6 @@
 // Everything a player can reach that the opening play-through does not touch,
 // driven through the real interface. node tests/features.mjs [part] [url]
-// Parts: early, saves, late, end. Run them side by side; each opens its own browser.
+// Parts: early, saves, late, end, touch. Run them side by side; each opens its own browser.
 import fs from 'node:fs';
 import { launch, openGame } from '../tools/browser.mjs';
 
@@ -428,6 +428,54 @@ if (part === 'end') {
   await finish(p);
   await p.context().close();
 }
+if (part === 'touch') {
+  const p = await openGame(browser, url, { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await p.getByRole('button', { name: 'Play', exact: true }).tap();
+  await wait(p, 900);
+  ok('touch buttons are there from the start', await p.locator('.glass button', { hasText: 'Jump' }).isVisible());
+  const cdp = await p.context().newCDPSession(p);
+  const touch = (type, points) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y, id]) => ({ x, y, id })) });
+  const at = () => p.evaluate(() => [game.e.hero.x, game.e.hero.z, world.cam.yaw]);
+  const a = await at();
+  await touch('touchStart', [[70, 675, 1]]);
+  await touch('touchMove', [[70, 625, 1]]);
+  await wait(p, 700);
+  await touch('touchStart', [
+    [70, 625, 1],
+    [240, 340, 2],
+  ]);
+  for (let i = 1; i < 8; i++)
+    await touch('touchMove', [
+      [70, 625, 1],
+      [240 + i * 8, 340, 2],
+    ]);
+  await wait(p, 100);
+  await touch('touchEnd', []);
+  const z = await at();
+  ok('left thumb walks while the right one looks', Math.hypot(z[0] - a[0], z[1] - a[1]) > 2 && Math.abs(z[2] - a[2]) > 0.1);
+  await p.evaluate(() => game.e.colony.stock.set([5, 2], 0));
+  await p.locator('.dock button', { hasText: 'Build' }).tap();
+  await p.getByRole('button', { name: 'Place Signal Mast yourself' }).tap();
+  await wait(p, 900);
+  for (const [x, y] of [
+    [200, 420],
+    [320, 400],
+    [90, 400],
+    [200, 330],
+    [60, 330],
+  ]) {
+    await p.touchscreen.tap(x, y);
+    await wait(p, 200);
+    if (await p.evaluate(() => game.plot?.ok)) break;
+  }
+  await shot(p, 'place');
+  await p.getByRole('button', { name: 'Place here' }).tap();
+  await wait(p, 200);
+  ok('tap a spot, then Place here, builds it', (await p.evaluate(() => game.e.town.n)) === 2);
+  await finish(p);
+}
+
 await browser.close();
 console.log(bad ? `${bad} failed` : 'all passed');
 process.exit(bad ? 1 : 0);
