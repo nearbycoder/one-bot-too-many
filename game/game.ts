@@ -844,13 +844,13 @@ export class Game {
     let gx = Math.round(fx),
       gz = Math.round(fz),
       ok = fits(gx, gz);
-    // Slide to the nearest plot that works, within three cells.
+    // Slide to the nearest plot that works, within four cells.
     if (!ok) {
-      let best = 13;
+      let best = 20;
       const x0 = gx,
         z0 = gz;
-      for (let x = x0 - 3; x <= x0 + 3; x++)
-        for (let z = z0 - 3; z <= z0 + 3; z++) {
+      for (let x = x0 - 4; x <= x0 + 4; x++)
+        for (let z = z0 - 4; z <= z0 + 4; z++) {
           const far = (x - fx) ** 2 + (z - fz) ** 2;
           if (far < best && fits(x, z)) {
             best = far;

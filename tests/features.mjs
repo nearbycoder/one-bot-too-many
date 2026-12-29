@@ -431,6 +431,8 @@ if (part === 'end') {
 if (part === 'touch') {
   const p = await openGame(browser, url, { width: 390, height: 844 }, { hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   await p.getByRole('button', { name: 'Play', exact: true }).tap();
+  // A known yard, so the taps below always meet the same streets and heaps.
+  await p.evaluate(() => game.fresh(0, 'Touch', 0, 11));
   await wait(p, 900);
   ok('touch buttons are there from the start', await p.locator('.glass button', { hasText: 'Jump' }).isVisible());
   const cdp = await p.context().newCDPSession(p);
