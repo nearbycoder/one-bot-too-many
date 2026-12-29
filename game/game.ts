@@ -1,5 +1,5 @@
 import { log10, val, type Engine, type N } from '../host/engine.ts';
-import { PRESETS } from '../host/gpu.ts';
+import { PRESETS, software } from '../host/gpu.ts';
 import { B, F, FORM, K, LAYOUT, R, T } from '../host/abi.ts';
 import { clamp, hex, pack8, toLinear, type V3 } from '../host/math.ts';
 import {
@@ -165,7 +165,7 @@ export class Game {
   static pickQuality(s: Settings) {
     if (s.quality !== 'auto') return s.quality;
     const small = Math.min(screen.width, screen.height) < 820 && matchMedia('(pointer: coarse)').matches;
-    return small ? 'low' : 'high';
+    return small || software ? 'low' : 'high';
   }
   async quality(q: Settings['quality']) {
     this.set.quality = q;

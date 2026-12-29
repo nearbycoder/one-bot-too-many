@@ -46,9 +46,31 @@ Robots are plain arrays, updated in one pass. Those further than 140 metres from
 1. The host writes player input, then calls `obm_tick` (economy) and `obm_step` (crowd and player).
 2. `obm_emit` culls robots, buildings and scenery, sorts them by mesh and level of detail, and writes 32 bytes for each instance.
 3. The host copies that to the GPU and makes one indexed draw per mesh and level. Legs, wheels and rotors move in the vertex shader.
-4. Two shadow cascades, ground, things, sky, water, particles, then one post pass.
+4. Two shadow cascades, the mirror, then ground, things, sky, water and particles in one pass, then the air, bloom and tone mapping.
 
 Past the top of the atmosphere, `shaders/orbit.wgsl` draws the planet, system and galaxy in a single full-screen pass from a few numbers about your empire.
+
+## Light and surfaces
+
+There are no texture files. `shaders/bake.wgsl` paints twelve tiling surfaces on the GPU at load: paint, bare metal, rock, soil, paving, rust, grass, ice, water, caustics, plain noise and foliage. Each holds a normal, a roughness and a colour, with smaller copies down to a few pixels. Bumps that vanish in a smaller copy are added to its roughness, so nothing glitters in the distance.
+
+| What                      | How                                                                                                                                                                            | Where                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| Procedural noise          | The twelve surfaces, plus wear, dust, stains and puddles placed by noise                                                                                                       | `bake.wgsl`, `things.wgsl`, `ground.wgsl` |
+| Normal and roughness maps | Projected from three sides in the object's own space, so they ride along on moving parts                                                                                       | `bumpy` in `common.wgsl`                  |
+| Ambient occlusion         | Baked per vertex in the models, and a screen-space pass on top. The main pass writes each pixel's share of skylight to alpha, so only skylight is darkened, never sun or lamps | `enclosed` in `air.wgsl`                  |
+| Soft shadows              | The average distance to whatever is in the way sets the width of the blur                                                                                                      | `shadowAt`                                |
+| Subsurface scattering     | Leaves, grass, glass, ice and crystals. The shadow map says how many metres the light came through                                                                             | `light`                                   |
+| Planar reflection         | The scene again, upside down, at half size. Puddles and paving at home, open water beyond 400 metres. Rough surfaces read blurred copies                                       | `gpu.ts`, `reflection`                    |
+| Caustics                  | Two drifting copies of one pattern, the darker of the two at each point, on whatever is under water                                                                            | `caustics`                                |
+| Rim light                 | Fresnel, tinted by the sky, stronger with the sun behind                                                                                                                       | `light`                                   |
+| Volumetric fog            | A walk from the eye to the surface at half size, asking the shadow map at each step. Mist at dawn, lamplight at night, dust in storms                                          | `gather` in `air.wgsl`                    |
+| Bloom                     | Six sizes, only light past white, weighed so a single hot pixel cannot flicker                                                                                                 | `post.wgsl`                               |
+| Tone mapping              | ACES filmic, in Stephen Hill's fit                                                                                                                                             | `aces` in `post.wgsl`                     |
+
+Glass, foliage and building sites leave holes, so the GPU has to shade them before it knows their depth. Everything else goes through a second pipeline without holes, nearest first, where hidden pixels cost nothing.
+
+`PRESETS` in `host/gpu.ts` sets the price. Low keeps the surfaces, caustics, bloom and tone mapping and drops shadows, the mirror and the air. A browser with no graphics card behind it starts on Low.
 
 ## Blood notes
 

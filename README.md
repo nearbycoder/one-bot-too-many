@@ -8,7 +8,7 @@ You are one small robot in a very large scrapyard. You can build another one. Th
 
 One Bot Too Many is a 3D incremental automation game. You walk around picking up scrap, build a robot, and it picks up scrap too. A few minutes later there are hundreds of them hauling ore between machines you placed. After that come cities, megastructures, a ring of space stations that argue about where they sit, a chart of dark stars to light, and numbers with silly names. You can walk through all of it, follow any robot home, or become it.
 
-The simulation is written in [Blood](https://blood-lang.org/) and runs as one 290 KB WebAssembly file. The models are built from code with [Bloodshot](https://github.com/anomalyco/bloodshot). The renderer is hand-written WebGPU.
+The simulation is written in [Blood](https://blood-lang.org/) and runs as one 290 KB WebAssembly file. The models are built from code with [Bloodshot](https://github.com/anomalyco/bloodshot). The renderer is hand-written WebGPU: procedural materials, soft shadows, planar reflections, caustics, volumetric light and ACES tone mapping, with no texture files. [How it works](docs/engine.md#light-and-surfaces).
 
 ## What you need
 
@@ -70,23 +70,24 @@ npm run check && npm test            # types; simulation rules, saves, fuzzing, 
 npm run test:blood                   # Blood's own tests, needs setup
 npm run test:play                    # the opening, with real key presses; needs npm run dev
 npm run test:features                # gamepad, saves, every panel, stations and voyages, the ending; needs npm run dev
+npm run test:graphics                # every quality setting at five places; needs npm run dev
 npm run build && npm run test:site   # the built site
 ```
 
 ## How fast is it?
 
-One frame at 1920 × 1080 on High, Ryzen AI Max+ 395 with Radeon 8060S. "Simulated" robots each have a place, a job and a route. "Counted" ones exist only in the economy.
+One frame at 1920 × 1080 on High, Ryzen AI Max+ 395 with Radeon 8060S. "Simulated" robots each have a place, a job and a route. "Counted" ones exist only in the economy. "Graphics" is the whole frame on the graphics card, shadows and final picture included; before 1.2.0 this table left those out. This is the quietest of several runs on a computer that was busy with other work.
 
 | Population | Simulated | On screen | Simulation | Graphics |
 | ---------: | --------: | --------: | ---------: | -------: |
-|        100 |       100 |        46 |     0.4 ms |   1.6 ms |
-|      1,000 |     1,000 |       451 |     0.6 ms |   1.6 ms |
-|     10,000 |    10,000 |     4,854 |     2.4 ms |   1.7 ms |
-|     50,000 |    50,003 |    23,452 |     4.1 ms |   2.5 ms |
-|    131,072 |   131,069 |    61,651 |     8.3 ms |   5.3 ms |
-|  1 million |   131,072 |    60,367 |     8.5 ms |   4.8 ms |
-|  1 billion |   131,072 |    59,441 |    10.5 ms |   7.1 ms |
-|      10^30 |   131,072 |    58,994 |     8.6 ms |   4.6 ms |
+|        100 |       100 |        53 |     0.3 ms |   4.4 ms |
+|      1,000 |     1,000 |       473 |     1.4 ms |   5.3 ms |
+|     10,000 |    10,000 |     4,913 |     2.4 ms |   5.9 ms |
+|     50,000 |    50,003 |    24,362 |     5.2 ms |   8.1 ms |
+|    131,072 |   131,069 |    64,301 |    11.5 ms |   9.9 ms |
+|  1 million |   131,072 |    63,612 |    11.3 ms |   9.8 ms |
+|  1 billion |   131,072 |    63,002 |    11.5 ms |  10.1 ms |
+|      10^30 |   131,072 |    61,201 |    11.8 ms |  10.1 ms |
 
 Run `npm run bench:render` to measure your own machine.
 

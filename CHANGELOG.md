@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0 (29 December 2026)
+
+New graphics, everywhere. No new downloads: every surface is computed on your graphics card as the game starts.
+
+- **Surfaces.** Twelve procedural materials with normal and roughness maps. Paint chips to steel and then rust, metal is brushed and tarnished, dust settles on top of things and runs down their sides, trees have leaves and bark.
+- **Water.** Real reflections of the shore and sky, clear shallows with moving caustics, foam that comes and goes, and colour that deepens with depth. Puddles in the yard, and paving that starts to shine as you research it, reflect too.
+- **Light.** Shadows that soften with distance, sunlight through leaves, grass, ice and crystal, rim light, and darker corners.
+- **Air.** Morning mist with shafts of sun, lamplight hanging in the night, thicker dust storms, and clouds lit from the side the sun is on.
+- **Picture.** ACES filmic tone mapping and a wider, steadier bloom. Edge smoothing on Low and Medium.
+- The planet has relief and cloud shadows from orbit.
+- Hidden parts of the scene are no longer shaded, which pays for much of this.
+- Browsers without a graphics card start on Low.
+- A frame on High costs the graphics card about 1.9 times what it did in a small yard and 1.3 times in the largest crowd. Low leaves out shadows, reflections and fog.
+- `npm run bench:render` now times the whole frame and keeps the graphics card awake while it does, so its numbers are higher than before for the same picture.
+
 ## 1.1.0 (29 December 2026)
 
 A longer campaign, with new things to do in the two eras that needed them most. By the pacing simulation a first run now takes nine to ten hours instead of four. The Orbital Era went from about one hour to three, and the Stellar Era from under one to three and a half.

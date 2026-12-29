@@ -1,6 +1,6 @@
 {
   "name": "one-bot-too-many",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -19,6 +19,7 @@
     "test:blood": "tools/blood test",
     "test:play": "node tests/play.mjs",
     "test:features": "node tests/features.mjs early && node tests/features.mjs saves && node tests/features.mjs late && node tests/features.mjs sky && node tests/features.mjs end && node tests/features.mjs touch",
+    "test:graphics": "node tests/graphics.mjs",
     "test:site": "node tests/site.mjs",
     "bench": "node benchmarks/swarm.mjs",
     "bench:render": "node benchmarks/render.mjs",

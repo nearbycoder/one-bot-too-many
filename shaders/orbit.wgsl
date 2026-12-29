@@ -100,13 +100,17 @@ fn planet(o: vec3f, d: vec3f, sun: vec3f, back: vec3f) -> vec3f {
     let nl = dot(n, sun); let day = smoothstep(-0.12, 0.3, nl);
     let cover = clamp((U.pop - 2.5) / 9.0, 0.0, 1.0);
     let l = city(q, cover) * mix(0.35, 1.0, land);
-    var s = mix(sea, g, land) * (0.012 + max(nl, 0.0) * 0.95);
+    // Relief, from the slope of the land, and the shadows of the clouds a little way towards the sun.
+    let tx = normalize(cross(n, vec3f(0.0, 1.0, 0.001))); let ty = cross(n, tx); let e = 0.006; let qx = vec3f(cs * tx.x - sn * tx.z, tx.y, sn * tx.x + cs * tx.z); let qy = vec3f(cs * ty.x - sn * ty.z, ty.y, sn * ty.x + cs * ty.z);
+    let rough_ = fbm3(q * 14.0); let bump = (tx * (fbm3((q + qx * e) * 14.0) - rough_) + ty * (fbm3((q + qy * e) * 14.0) - rough_)) / e * 0.05;
+    let nb = normalize(n - bump * land); let shade = smoothstep(0.55, 0.78, fbm3((q + normalize(vec3f(cs * sun.x - sn * sun.z, sun.y, sn * sun.x + cs * sun.z)) * 0.03) * 3.2 + vec3f(U.time * 0.008, 0.0, 0.0)));
+    var s = mix(sea, g, land) * (0.012 + max(dot(nb, sun), 0.0) * smoothstep(-0.02, 0.12, nl) * 1.05 * (1.0 - shade * 0.5));
     s = mix(s, s * 0.45 + vec3f(0.16, 0.14, 0.12) * max(nl, 0.0), clamp(l * 0.55, 0.0, 0.75));
     let v = -d; let hv = normalize(sun + v);
     s += pow(max(dot(n, hv), 0.0), 90.0) * (1.0 - land) * 1.2 * day * vec3f(1.0, 0.85, 0.7);
     s += mix(vec3f(1.0, 0.55, 0.2), vec3f(0.45, 1.0, 0.92), smoothstep(9.0, 15.0, U.pop) * n3(q * 12.0)) * l * (1.0 - day * 0.93) * 1.7;
     let cl = smoothstep(0.55, 0.78, fbm3(q * 3.2 + vec3f(U.time * 0.008, 0.0, 0.0)));
-    s = mix(s, vec3f(0.95, 0.9, 0.85) * (0.03 + max(nl, 0.0) * 1.1), cl * 0.55);
+    s = mix(s, vec3f(0.95, 0.9, 0.85) * (0.02 + max(nl, 0.0) * 1.15 * (0.7 + 0.5 * fbm3(q * 11.0))), cl * 0.72);
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     c = s + air * rim * smoothstep(-0.25, 0.7, nl) * 0.55;
   }

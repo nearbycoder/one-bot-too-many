@@ -5,6 +5,7 @@ struct In {
 struct Out {
   @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @location(3) o: vec3f,
   @location(4) @interpolate(flat) kind: u32, @location(5) ao: f32, @location(6) cut: vec2f, @location(7) @interpolate(flat) fx: vec4f, @location(8) @interpolate(flat) rust: f32,
+  @location(9) on: vec3f, @location(10) @interpolate(flat) what: u32, // robot, building, scenery
 };
 fn rx(p: vec3f, a: f32) -> vec3f { let s = sin(a); let c = cos(a); return vec3f(p.x, c * p.y - s * p.z, s * p.y + c * p.z); }
 fn ry(p: vec3f, a: f32) -> vec3f { let s = sin(a); let c = cos(a); return vec3f(c * p.x + s * p.z, p.y, c * p.z - s * p.x); }
@@ -116,55 +117,117 @@ fn pose(v: In) -> Pose {
   if (k == 5u) { c = G.cargo[max((v.word >> 4u) & 31u, 1u) - 1u].rgb; }
   if ((v.word & 0x80000000u) != 0u && k != 2u) { c *= v.tint.rgb * (0.86 + v.tint.a * 0.24); }
   o.c = c; o.o = v.p; o.kind = k; o.ao = v.n.w; o.cut = q.cut; o.fx = q.fx;
+  o.on = v.n.xyz; o.what = select(select(0u, 1u, (v.word & 0x40000000u) != 0u), 2u, (v.word & 0x80000000u) != 0u);
   o.rust = select(0.35, clamp(1.0 - v.tint.a * 1.25, 0.0, 0.9), (v.word & 0xC0000000u) == 0u);
   return o;
 }
 @vertex fn vsShadow(v: In) -> @builtin(position) vec4f { return G.viewProj * vec4f(pose(v).p, 1.0); }
 
-@fragment fn fs(v: Out) -> @location(0) vec4f {
+/// Buildings going up are cut off at the height they have reached. True if there is nothing here.
+fn unbuilt(v: Out) -> f32 { if (v.cut.y > 1.5) { return 1.0; } return v.cut.y * 1.04 - v.cut.x + (vnoise(v.o.xz * 1.7 + v.o.y) - 0.5) * 0.03; }
+@fragment fn fsMirror(v: Out) -> @location(0) vec4f {
+  if (v.p.y < G.mirror.x || v.fx.z > 0.5 || unbuilt(v) < 0.0) { discard; }
+  var glow = vec3f(0.0); var c = v.c;
+  if (v.kind == 3u) { glow = c * (1.1 + 3.4 * G.misc.y) * (0.25 + 0.75 * v.fx.x); c *= 0.3; } if (v.kind == 10u) { glow = c * 3.0; c *= 0.2; }
+  return vec4f(haze(lightQuick(c, v.ao, glow, v.p, normalize(v.n)), v.p), 1.0);
+}
+struct Pixel { @location(0) c: vec4f, @builtin(sample_mask) mask: u32 };
+override SAMPLES: i32 = 4;
+/// Glass lets some samples through; which ones changes from pixel to pixel.
+fn cover(a: f32) -> u32 {
+  let n = i32(floor(a * f32(SAMPLES) + ign(PX) * 0.98));
+  if (SAMPLES == 1) { return select(0u, 1u, n > 0); }
+  let m = (1u << u32(clamp(n, 0, 4))) - 1u; return select(m, 9u, m == 3u);
+}
+/// Glass, foliage and building sites leave holes, so the GPU must shade before it knows the
+/// depth. Everything else goes through `solid`, where hidden pixels cost nothing.
+@fragment fn fs(v: Out) -> Pixel {
+  if (v.cut.y < 1.5 && unbuilt(v) < 0.0) { discard; }
+  if (v.fx.z > 0.5 && fract((v.p.y + v.p.x * 0.3) * 1.6 - G.eye.w) < 0.35) { discard; }
+  return shade(v, true);
+}
+@fragment fn solid(v: Out) -> @location(0) vec4f { return shade(v, false).c; }
+fn shade(v: Out, holes: bool) -> Pixel {
+  frame(v.p, v.o, normalize(v.n), v.pos); let baked = clamp(v.ao, 0.0, 1.0);
   let d = distance(v.p, G.eye.xyz);
-  let near = 1.0 - smoothstep(12.0, 60.0, d);
-  var n = normalize(v.n); var c = v.c; var alpha = 1.0;
-  var s = Surface(c, 0.6, 0.0, v.ao * v.ao * 0.35 + v.ao * 0.65, vec3f(0.0), 0.0);
+  let near = 1.0 - smoothstep(14.0, 90.0, d);
+  let n0 = normalize(v.n); var n = n0; var c = v.c; var mask = 15u;
+  let eye = normalize(G.eye.xyz - v.p); let on = normalize(v.on);
+  var s = plain(c, 0.6, baked * baked * 0.35 + baked * 0.65);
   let night = G.misc.y; let busy = v.fx.x;
   if (v.cut.y < 1.5) {
-    let e = v.cut.y * 1.04 - v.cut.x + (vnoise(v.o.xz * 1.7 + v.o.y) - 0.5) * 0.03;
-    if (e < 0.0) { discard; }
-    s.glow += vec3f(1.0, 0.42, 0.08) * (1.0 - smoothstep(0.0, 0.035, e)) * 3.0;
+    let e = unbuilt(v);
+    s.glow += vec3f(1.0, 0.42, 0.08) * (1.0 - smoothstep(0.0, 0.035, e)) * 5.0;
   }
   if (v.fx.z > 0.5) {
     // Placement ghost.
-    if (fract((v.p.y + v.p.x * 0.3) * 1.6 - G.eye.w) < 0.35) { discard; }
     let g = select(vec3f(1.0, 0.16, 0.1), vec3f(0.2, 1.0, 0.6), G.brush.w > -0.5);
-    return vec4f(g * (0.6 + 0.5 * pow(1.0 - abs(dot(n, normalize(G.eye.xyz - v.p))), 2.0)), 1.0);
+    return Pixel(vec4f(g * (0.7 + 0.8 * pow(1.0 - abs(dot(n, eye)), 2.0)), 0.0), 15u);
   }
+  // How finely the library surfaces repeat: once a metre on a robot, every few on a wall.
+  let grain = array<f32, 3>(0.95, 0.3, 0.36)[v.what]; let blot = textureSampleGrad(detail, tile_, (v.o.xy + v.o.z * vec2f(0.71, 0.37)) * grain * 0.7, 10, (ODX.xy + ODX.z * vec2f(0.71, 0.37)) * grain * 0.7, (ODY.xy + ODY.z * vec2f(0.71, 0.37)) * grain * 0.7);
+  s.rim = 0.55;
   switch v.kind {
     case 0u, 2u: {
-      if (near > 0.0) {
-        let w = vnoise3(v.o * 3.1) * 0.6 + vnoise3(v.o * 9.7) * 0.4;
-        let worn = smoothstep(0.62, 0.74, w + v.rust * 0.22 - v.ao * 0.08) * v.rust * near;
-        s.albedo = mix(c, vec3f(0.16, 0.075, 0.035), worn); s.rough = mix(0.46, 0.9, worn);
-        s.albedo *= 0.95 + 0.1 * vnoise3(v.o * 21.0) * near;
+      let b = bumpy(0, grain, 0.7, v.o, n0, on); n = b.n;
+      s.rough = b.rough; s.coat = 0.55 * (1.0 - v.rust); s.albedo = c * (0.66 + 0.4 * b.tone);
+      if (G.extra.x > 5.5) { s.rough *= 0.6; s.coat = 0.9; }
+      // Chips: varnish, then bare steel, then rust spreading from the edges.
+      let w = blot.r * 0.62 + blot.g * 0.42 + v.rust * 0.26 - (baked - 0.6) * 0.1;
+      let worn = smoothstep(0.7, 0.735, w) * step(0.02, v.rust); let steel = worn * (1.0 - smoothstep(0.735, 0.775, w));
+      if (worn > 0.0) {
+        let r = bumpy(5, grain * 1.3, 1.0, v.o, n0, on);
+        s.albedo = mix(s.albedo, mix(mix(vec3f(0.1, 0.035, 0.014), vec3f(0.33, 0.125, 0.04), r.tone), vec3f(0.5, 0.49, 0.47), steel), worn); s.rough = mix(s.rough, mix(r.rough, 0.36, steel), worn); s.metal = steel * worn * 0.9; s.coat *= 1.0 - worn; n = normalize(mix(n, r.n, worn * (1.0 - steel * 0.85)));
       }
-      if (G.extra.x > 5.5) { s.rough = 0.24; }
     }
-    case 1u: { s.metal = 0.85; s.rough = 0.38 + 0.2 * vnoise3(v.o * 5.0) * near; }
-    case 3u: { s.albedo = c * 0.3; s.glow += c * (0.55 + 2.1 * night) * (0.25 + 0.75 * busy) * (1.0 + v.fx.y * 2.0); }
-    case 4u: { s.rough = 0.06; s.metal = 0.3; s.albedo = c * 0.5; alpha = 0.42; s.glow += c * night * 0.25 * busy; }
-    case 5u: { s.rough = 0.7; s.albedo = c * (0.8 + 0.3 * step(0.5, fract((v.o.x + v.o.y) * 7.0))); }
-    case 6u: { s.rough = 0.92; }
-    case 7u: { s.rough = 0.85; s.thin = 0.6; s.albedo = c * (0.75 + 0.5 * vnoise3(v.o * 2.6)); }
-    case 8u: { let w = vnoise3(v.o * 1.4) * 0.6 + vnoise3(v.p * 2.3) * 0.4; s.albedo = c * (0.66 + w * 0.6); s.rough = 0.95; }
-    case 9u: { s.rough = 0.12; s.thin = 0.5; s.glow += c * 0.10; }
-    case 10u: { s.albedo = c * 0.2; s.glow += c * (1.5 + night * 1.2) * mix(0.35, 1.0, G.extra.y); }
+    case 1u: {
+      let b = bumpy(1, grain, 0.8, v.o, n0, on); n = b.n; s.metal = 0.94; s.rough = clamp(b.rough + v.rust * 0.12, 0.14, 1.0); s.albedo = mix(c, vec3f(dot(c, vec3f(0.33))), 0.15) * (0.9 + 0.5 * b.tone);
+      let tarnish = smoothstep(0.52, 0.78, blot.r + v.rust * 0.2) * 0.7; s.albedo = mix(s.albedo, vec3f(0.15, 0.08, 0.05), tarnish * 0.6); s.metal *= 1.0 - tarnish * 0.6; s.rough = mix(s.rough, 0.78, tarnish);
+    }
+    case 3u: { if (v.what == 2u) { // a crystal: light held inside, brighter towards the edges and along the flaws
+        let b = bumpy(7, grain * 0.55, 0.9, v.o, n0, on); n = b.n; let e = pow(1.0 - max(dot(n, eye), 0.0), 2.5); let deep = noiseAt((v.o.xy + eye.xz * 0.35) * grain * 0.5).r;
+        s.albedo = c * (0.25 + 0.5 * b.tone); s.rough = b.rough * 0.7; s.coat = 1.0; s.thin = 1.0; s.through = c; s.rim = 1.0;
+        s.glow += c * (0.12 + e * 0.7 + pow(deep, 3.0) * 1.6 * (0.4 + b.tone)) * (0.55 + 2.6 * night); break;
+      }
+      s.albedo = c * 0.3; s.glow += c * (0.9 + 5.0 * night) * (0.22 + 0.78 * busy) * (1.0 + v.fx.y * 2.0) * (0.75 + 0.5 * max(dot(n0, eye), 0.0)); s.rough = 0.25; s.rim = 0.2; }
+    case 4u: {
+      let f = pow(1.0 - abs(dot(n0, eye)), 3.0); s.rough = 0.05 + blot.r * 0.08; s.albedo = c * 0.35; s.coat = 1.0; s.thin = 0.7; s.through = c * 0.8; s.rim = 0.9;
+      mask = cover(mix(0.5, 1.0, smoothstep(0.12, 0.8, f))); s.glow += c * night * 0.7 * busy;
+    }
+    case 5u: { let b = bumpy(4, grain * 1.4, 0.8, v.o, n0, on); n = b.n; s.rough = b.rough + 0.1; s.albedo = c * (0.55 + 0.5 * b.tone) * (0.8 + 0.3 * step(0.5, fract((v.o.x + v.o.y) * 7.0))); }
+    case 6u: {
+      if (v.what == 2u) { // bark and stalks: rock, pulled tall
+        ODX.y *= 0.22; ODY.y *= 0.22; let b = bumpy(2, grain * 1.6, 0.9, v.o * vec3f(1.0, 0.22, 1.0), n0, on); n = b.n; s.rough = 0.9; s.albedo = c * (0.3 + b.tone * 1.15); s.rim = 0.3;
+      } else { let b = bumpy(4, grain * select(1.7, 4.5, v.what == 1u), 0.45, v.o, n0, on); n = b.n; s.rough = 0.6 + b.rough * 0.35; s.albedo = c * (0.6 + 0.6 * b.tone); s.rim = 0.7; }
+    }
+    case 7u: {
+      let b = bumpy(11, grain * 0.95, 1.3, v.o, n0, on); n = b.n;
+      // The outline breaks up into leaves.
+      if (holes && b.tone + abs(dot(n0, eye)) * 2.2 < 0.62 && near > 0.2) { mask = 0u; }
+      s.rough = b.rough; s.thin = 0.85; s.albedo = c * (0.16 + 1.15 * b.tone) * mix(vec3f(1.0), vec3f(1.25, 1.05, 0.6), blot.r * 0.6);
+      s.through = c * vec3f(1.7, 1.45, 0.5) * (0.5 + b.tone); s.ao *= 0.4 + 0.8 * b.tone; s.rim = 0.35;
+    }
+    case 8u: { let b = bumpy(select(2, 4, v.what == 1u), grain * 0.9, select(1.5, 1.0, v.what == 1u), v.o, n0, on); n = b.n; s.rough = b.rough + 0.1; s.albedo = c * (0.35 + b.tone * 1.05); s.ao *= 0.6 + 0.6 * b.tone; s.rim = 0.3; }
+    case 9u: {
+      let b = bumpy(7, grain * 0.7, 1.2, v.o, n0, on); n = b.n; s.rough = b.rough; s.thin = 1.0; s.albedo = c * (0.5 + b.tone * 0.5); s.through = mix(c, c * c * 1.6, 0.4); s.coat = 0.7; s.rim = 1.2;
+      s.glow += c * (0.09 + 0.22 * night) * (0.5 + pow(1.0 - max(dot(n0, eye), 0.0), 2.0));
+    }
+    case 10u: { s.albedo = c * 0.2; s.glow += c * (2.3 + night * 2.6) * mix(0.3, 1.0, G.extra.y); s.rough = 0.12; s.coat = 0.8; }
     case 11u: {
-      let g = abs(fract(v.o.xz * 1.3) - 0.5); let e = smoothstep(0.44, 0.48, max(g.x, g.y)) * near;
-      s.albedo = mix(c, vec3f(0.2, 0.24, 0.3), e); s.rough = 0.14; s.metal = 0.35;
+      // Solar cells under glass: silver fingers, blue silicon that shifts with the angle.
+      let q = v.o.xz * 1.3; let g = abs(fract(q) - 0.5); let e = smoothstep(0.44, 0.48, max(g.x, g.y)) * near; let id = hash21(floor(q)); let f = smoothstep(0.4, 0.5, abs(fract(q.x * 9.0) - 0.5)) * near * 0.35;
+      s.albedo = mix(c * (0.65 + id * 0.6) + vec3f(0.02, 0.0, 0.05) * id, vec3f(0.3, 0.33, 0.38), max(e, f)); s.rough = 0.3; s.metal = 0.25; s.coat = 1.0; n = normalize(n + vec3f(id - 0.5, 0.0, fract(id * 9.1) - 0.5) * 0.02);
     }
     default: {}
   }
-  s.glow += c * v.fx.y * v.fx.y * 1.4;
-  if (v.fx.w > 0.5) { let v_ = normalize(G.eye.xyz - v.p); s.glow += vec3f(1.0, 0.5, 0.12) * pow(1.0 - abs(dot(n, v_)), 2.0) * 1.5; }
+  if (v.kind < 3u || (v.kind == 6u && v.what != 2u) || v.kind == 11u) {
+    // Dust settles on top, rain drags it down the sides.
+    let up = smoothstep(0.35, 0.95, n0.y) * smoothstep(0.42, 0.78, blot.g + blot.a * 0.25); let run = smoothstep(0.55, 0.8, noiseAt(vec2f((v.o.x + v.o.z) * grain * 1.9, v.o.y * grain * 0.09)).g) * (1.0 - abs(n0.y));
+    let dirt = clamp(up * 0.5 + run * 0.34 + (1.0 - baked) * 0.38, 0.0, 0.75) * (0.42 + v.rust * 0.7) * select(1.0, 0.35, v.kind == 11u);
+    s.albedo = mix(s.albedo, mix(vec3f(0.24, 0.155, 0.1), vec3f(0.17, 0.165, 0.13), G.misc.x), dirt); s.rough = mix(s.rough, 0.92, dirt); s.metal *= 1.0 - dirt; s.coat *= 1.0 - dirt;
+  }
+  s.glow += c * v.fx.y * v.fx.y * 2.0;
+  if (v.fx.w > 0.5) { s.glow += vec3f(1.0, 0.5, 0.12) * pow(1.0 - abs(dot(n0, eye)), 2.0) * 2.4; }
   s.albedo = s.albedo * mix(vec3f(1.0), G.tone.rgb, 0.35);
-  return vec4f(haze(light(s, v.p, n), v.p), alpha);
+  return Pixel(hazed(light(s, v.p, n), v.p), mask);
 }

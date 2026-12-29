@@ -9,6 +9,11 @@ fn stars(d: vec3f) -> f32 {
   let c = i + 0.5 + (vec3f(hash31(i + 1.7), hash31(i + 5.1), hash31(i + 9.3)) - 0.5) * 0.7;
   return (1.0 - smoothstep(0.0, 0.42, distance(p, c))) * (0.4 + 0.6 * sin(G.eye.w * 2.0 + h * 900.0) * 0.5 + 0.3);
 }
+fn noise2(p: vec2f) -> vec4f { return textureSampleLevel(detail, tile_, p, 10, 0.0); }
+fn deck(p: vec2f, wind: vec2f, cover: f32, h: f32) -> f32 {
+  let a = noise2(p + wind); let b = noise2(p * 2.7 - wind * 0.7 + a.a * 0.05); let e = noise2(p * 7.1 + wind * 1.9).g;
+  return smoothstep(0.5, 0.74, a.r * 0.62 + a.a * 0.2 + b.r * 0.2 + (e - 0.5) * 0.17 + cover);
+}
 @fragment fn fs(v: Out) -> @location(0) vec4f {
   let a = G.invViewProj * vec4f(v.uv, 0.5, 1.0);
   let d = normalize(a.xyz / a.w - G.eye.xyz);
@@ -39,14 +44,18 @@ fn stars(d: vec3f) -> f32 {
     // Sun, or the brighter moon.
     let s = dot(d, G.sun.xyz);
     c += G.sunColor.rgb * smoothstep(0.99925, 0.9996, s) * mix(9.0, 1.6, night);
-    // Two sheets of cloud.
-    let h = d.y + 0.06;
-    let t = G.eye.w * 0.006;
-    let p = d.xz / h * 0.9;
-    let m = smoothstep(0.5, 0.86, fbm2(p + vec2f(t, t * 0.4)) + fbm2(p * 3.1 - t) * 0.22 + G.extra.z * 0.25);
-    let edge = fbm2(p + vec2f(t, t * 0.4) + G.sun.xz * 0.08);
-    let cl = mix(G.skyLow.rgb * 1.05, G.sunColor.rgb * 0.42 + G.skyLow.rgb * 0.5, clamp(1.35 - edge * 1.7, 0.0, 1.0));
-    c = mix(c, cl, m * smoothstep(0.03, 0.3, d.y) * 0.72);
+    // One deck of cloud, lit by stepping towards the sun through it, and a high thin sheet.
+    let h = max(d.y, 0.0) + 0.07; let t = G.eye.w * 0.0011; let p = d.xz / h * 0.115; let wind = vec2f(t, t * 0.4);
+    let cover = G.extra.z * 0.22 - 0.02;
+    let m = deck(p, wind, cover, h);
+    if (m > 0.004) {
+      let to = normalize(G.sun.xz + 0.0001) * (0.012 + 0.03 * (1.0 - G.sun.y)); var above = 0.0;
+      for (var i = 1; i <= 3; i++) { above += deck(p + to * f32(i) * 0.7, wind, cover, h); }
+      let through = exp(-above * 1.15); let silver = pow(max(s, 0.0), 8.0) * (1.0 - m) * 1.2; let powder = 1.0 - exp(-m * 3.5);
+      let lit = G.sunColor.rgb * (0.05 + through * (0.3 * powder + silver)) + mix(G.skyTop.rgb, G.skyLow.rgb, 0.5) * (0.5 + 0.25 * through);
+      c = mix(c, lit, m * smoothstep(0.015, 0.22, d.y) * mix(0.94, 0.75, night));
+    }
+    let high = noise2(p * vec2f(0.5, 1.7) - wind * 2.0).r; c += (G.sunColor.rgb * 0.05 + G.skyLow.rgb * 0.1) * smoothstep(0.52, 0.8, high) * smoothstep(0.05, 0.5, d.y);
   }
   return vec4f(c, 1.0);
 }

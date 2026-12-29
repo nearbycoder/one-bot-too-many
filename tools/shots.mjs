@@ -110,6 +110,8 @@ const jobs = {
     });
     await view(p, [44, 17, 74], [-6, 5, -4], 16.6, 0.95);
     await p.waitForTimeout(2500);
+    // Wait for the windmill in front to turn its blades out of the picture.
+    await p.waitForTimeout(+(process.env.BLADE ?? 900));
     await save(p, 'city', 1600, 900);
   },
   async night(p) {

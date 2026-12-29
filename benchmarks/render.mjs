@@ -58,13 +58,23 @@ for (const [population, log, limit] of [
           };
           go();
         });
-      await frames(log > 4 ? 200 : 100);
+      await frames(log > 4 ? 140 : 60);
       const sim = [],
         gpu = [],
         cpu = [];
-      await frames(90, () => {
+      // Draw every frame a few times over, or an idle graphics card slows its clock and small scenes look dear.
+      const busy = () => {
+        const look = world.look();
+        for (let i = 0; i < 3; i++) world.r.frame(game.e, look, 0.0001);
+      };
+      // The processor's share is timed first, without the extra drawing.
+      await frames(45, () => {
         sim.push(game.frame.sim);
         cpu.push(game.frame.draw);
+      });
+      await frames(35, busy);
+      await frames(45, () => {
+        busy();
         gpu.push(world.r.stats.gpu);
       });
       const mid = (a) => a.sort((x, y) => x - y)[a.length >> 1];

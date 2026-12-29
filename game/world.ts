@@ -1,6 +1,6 @@
 // A running planet and a way to draw it. The game and the website both sit on this.
 import { loadEngine, log10, type Engine } from '../host/engine.ts';
-import { openDevice, Renderer, type Look, type OrbitLook, type Quality } from '../host/gpu.ts';
+import { openDevice, PRESETS, Renderer, software, type Look, type OrbitLook, type Quality } from '../host/gpu.ts';
 import { FORM, K } from '../host/abi.ts';
 import { clamp, ease, hex, pack8, type V3 } from '../host/math.ts';
 import { ROLES, BUILDINGS, MEGAS } from '../content/economy.mjs';
@@ -64,7 +64,7 @@ export class World {
     ]);
     progress(0.12, 'Unfolding the machines');
     const r = new Renderer(device, canvas);
-    r.quality = quality;
+    r.quality = software ? PRESETS.low : quality;
     await r.load(e, at + 'models/onebot.pack.gz', (n) => progress(0.12 + n * 0.68, 'Unfolding the machines'));
     progress(0.85, 'Sweeping the yard');
     return new World(e, r);

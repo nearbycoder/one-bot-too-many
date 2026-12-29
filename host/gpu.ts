@@ -8,6 +8,8 @@ import waterSrc from '../shaders/water.wgsl?raw';
 import sparkSrc from '../shaders/spark.wgsl?raw';
 import postSrc from '../shaders/post.wgsl?raw';
 import orbitSrc from '../shaders/orbit.wgsl?raw';
+import bakeSrc from '../shaders/bake.wgsl?raw';
+import airSrc from '../shaders/air.wgsl?raw';
 import { invert, lookAt, mmul, ortho, perspective, planes, type V3, toLinear, hex, norm, add, mul } from './math.ts';
 import type { Engine } from './engine.ts';
 import { Terrain } from './terrain.ts';
@@ -17,7 +19,12 @@ import { RESOURCES } from '../content/economy.mjs';
 export interface Quality {
   scale: number;
   msaa: 1 | 4;
-  shadow: 0 | 1024 | 2048;
+  shadow: 0 | 1024 | 2048 | 3072;
+  /** Samples per shadow, steps through the air (0 for none), samples of enclosure, size of the mirror (0 for none). */
+  taps: number;
+  air: number;
+  rays: number;
+  mirror: number;
   bloom: boolean;
   near: number;
   mid: number;
@@ -25,10 +32,62 @@ export interface Quality {
   tiles: number;
 }
 export const PRESETS: Record<string, Quality> = {
-  low: { scale: 0.75, msaa: 1, shadow: 0, bloom: true, near: 12, mid: 34, reach: 420, tiles: 2 },
-  medium: { scale: 1, msaa: 1, shadow: 1024, bloom: true, near: 18, mid: 52, reach: 700, tiles: 3 },
-  high: { scale: 1, msaa: 4, shadow: 2048, bloom: true, near: 28, mid: 80, reach: 1000, tiles: 4 },
-  ultra: { scale: 1.25, msaa: 4, shadow: 2048, bloom: true, near: 44, mid: 130, reach: 1600, tiles: 6 },
+  low: {
+    scale: 0.75,
+    msaa: 1,
+    shadow: 0,
+    taps: 4,
+    air: 0,
+    rays: 0,
+    mirror: 0,
+    bloom: true,
+    near: 12,
+    mid: 34,
+    reach: 420,
+    tiles: 2,
+  },
+  medium: {
+    scale: 1,
+    msaa: 1,
+    shadow: 1024,
+    taps: 8,
+    air: 10,
+    rays: 8,
+    mirror: 0.33,
+    bloom: true,
+    near: 18,
+    mid: 52,
+    reach: 700,
+    tiles: 3,
+  },
+  high: {
+    scale: 1,
+    msaa: 4,
+    shadow: 2048,
+    taps: 14,
+    air: 16,
+    rays: 12,
+    mirror: 0.5,
+    bloom: true,
+    near: 28,
+    mid: 80,
+    reach: 1000,
+    tiles: 4,
+  },
+  ultra: {
+    scale: 1.25,
+    msaa: 4,
+    shadow: 3072,
+    taps: 24,
+    air: 28,
+    rays: 18,
+    mirror: 0.5,
+    bloom: true,
+    near: 44,
+    mid: 130,
+    reach: 1600,
+    tiles: 6,
+  },
 };
 export interface Look {
   eye: V3;
@@ -79,16 +138,29 @@ interface Meta {
   size: number;
   height: number;
   lods: [number, number, number][];
+  /** Has glass or foliage, which can be seen through. */
+  holes?: boolean;
 }
 
 const HDR: GPUTextureFormat = 'rgba16float';
-const GLOBALS = 16 * 4 * 4 + 11 * 16 + 32 * 16;
+const GLOBALS = 268 * 4;
+const PAINT = 0,
+  GLASS = 4,
+  MATTE = 6,
+  LEAF = 7,
+  TREES = ['tree_round', 'tree_fern', 'tree_dead'];
+const LAYERS = 12,
+  GRAIN = 512,
+  WATER = -7;
 
+/** True when the browser draws on the processor, with no graphics card behind it. */
+export let software = false;
 export async function openDevice(): Promise<GPUDevice> {
   const gpu = navigator.gpu;
   if (!gpu) throw Error('no-webgpu');
   const adapter = (await gpu.requestAdapter({ powerPreference: 'high-performance' })) ?? (await gpu.requestAdapter());
   if (!adapter) throw Error('no-adapter');
+  software = adapter.info.isFallbackAdapter || /swiftshader|llvmpipe/i.test(adapter.info.architecture + adapter.info.description);
   const want = Math.min(adapter.limits.maxBufferSize, 256 << 20);
   return adapter.requestDevice({
     requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
@@ -122,6 +194,20 @@ export class Renderer {
   private depth!: GPUTexture;
   private hdr!: GPUTexture;
   private msaa: GPUTexture | null = null;
+  private detail!: GPUTexture;
+  private mirror!: GPUTexture;
+  private mirrorDepth!: GPUTexture;
+  private uboMirror!: GPUBuffer;
+  private bindMirror!: GPUBindGroup;
+  private tile!: GPUSampler;
+  private blank!: GPUTexture;
+  private blankShadow!: GPUTexture;
+  private zed!: GPUTexture;
+  private air: GPUTexture[] = [];
+  private shade: GPUTexture[] = [];
+  private done!: GPUTexture;
+  private bglAir!: GPUBindGroupLayout;
+  private airBinds: Record<string, GPUBindGroup> = {};
   private mips: GPUTexture[] = [];
   private bgl!: GPUBindGroupLayout;
   private bind!: GPUBindGroup;
@@ -138,6 +224,7 @@ export class Renderer {
   private queryBuf!: GPUBuffer;
   private queryRead: GPUBuffer | null = null;
   private reading = false;
+  private timing = true;
   private mapTick = 0;
   private w = 0;
   private h = 0;
@@ -184,10 +271,20 @@ export class Renderer {
       ib = head.indices * 4;
     this.verts = d.createBuffer({ size: vb, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     this.index = d.createBuffer({ size: ib, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    this.meta = head.meshes.map((m: any) => ({ base: m[0], name: m[1], size: m[2], height: m[3], lods: m[4] }));
+    const order = new DataView(raw.buffer, at + vb);
+    for (const m of this.meta) {
+      this.lookup[m.base] = m;
+      for (const [first, count, base] of m.lods)
+        for (let i = first; i < first + count; i++) {
+          const kind = at + (order.getUint32(i * 4, true) + base) * 32 + 21;
+          if (raw[kind] === GLASS || raw[kind] === LEAF) m.holes = true;
+          // Trunks came out of the modeller as painted steel.
+          if (raw[kind] === PAINT && TREES.includes(m.name)) raw[kind] = MATTE;
+        }
+    }
     d.queue.writeBuffer(this.verts, 0, raw, at, vb);
     d.queue.writeBuffer(this.index, 0, raw, at + vb, ib);
-    this.meta = head.meshes.map((m: any) => ({ base: m[0], name: m[1], size: m[2], height: m[3], lods: m[4] }));
-    for (const m of this.meta) this.lookup[m.base] = m;
     this.inst = d.createBuffer({ size: engine.room * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     this.spark = d.createBuffer({ size: SPARK_MAX * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
     this.terrain = new Terrain(d, engine);
@@ -203,10 +300,27 @@ export class Renderer {
       minFilter: 'linear',
       addressModeU: 'clamp-to-edge',
       addressModeV: 'clamp-to-edge',
+      mipmapFilter: 'linear',
+    });
+    this.tile = d.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      maxAnisotropy: 8,
+    });
+    this.uboMirror = d.createBuffer({ size: GLOBALS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.blank = d.createTexture({ size: [1, 1], format: HDR, usage: GPUTextureUsage.TEXTURE_BINDING });
+    // While drawing a shadow layer the shader must not also see it: bind a stand-in.
+    this.blankShadow = d.createTexture({
+      size: [4, 4, 2],
+      format: 'depth32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.compare = d.createSampler({ compare: 'greater-equal', magFilter: 'linear', minFilter: 'linear' });
     this.postU = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.stepU = Array.from({ length: 12 }, () =>
+    this.stepU = Array.from({ length: 24 }, () =>
       d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
     );
     this.orbitU = d.createBuffer({ size: 1920, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -222,9 +336,51 @@ export class Renderer {
         { binding: 2, visibility: 2, sampler: { type: 'comparison' } },
         { binding: 3, visibility: 2, texture: {} },
         { binding: 4, visibility: 2, sampler: {} },
+        { binding: 5, visibility: 2, texture: { viewDimension: '2d-array' } },
+        { binding: 6, visibility: 2, sampler: {} },
+        { binding: 7, visibility: 2, texture: {} },
       ],
     });
-    await this.build();
+    await Promise.all([this.bake(), this.build()]);
+  }
+  /** Paint the material library, then every smaller copy of it. */
+  private async bake() {
+    const d = this.device,
+      U = GPUTextureUsage,
+      format = 'rgba8unorm',
+      levels = Math.log2(GRAIN) - 1;
+    this.detail = d.createTexture({
+      size: [GRAIN, GRAIN, LAYERS],
+      format,
+      mipLevelCount: levels,
+      usage: U.TEXTURE_BINDING | U.RENDER_ATTACHMENT,
+    });
+    const module = d.createShaderModule({ code: bakeSrc, label: 'bake' });
+    const pipe = (entryPoint: string) =>
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint, targets: [{ format }] },
+      });
+    const [paint, half] = await Promise.all([pipe('fs'), pipe('half_')]);
+    const enc = d.createCommandEncoder();
+    for (let level = 0; level < levels; level++)
+      for (let k = 0; k < LAYERS; k++) {
+        const view = (l: number) =>
+          this.detail.createView({ dimension: '2d', baseArrayLayer: k, arrayLayerCount: 1, baseMipLevel: l, mipLevelCount: 1 });
+        const p = enc.beginRenderPass({
+          colorAttachments: [{ view: view(level), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        });
+        p.setPipeline(level ? half : paint);
+        if (level)
+          p.setBindGroup(
+            0,
+            d.createBindGroup({ layout: half.getBindGroupLayout(0), entries: [{ binding: 0, resource: view(level - 1) }] }),
+          );
+        p.draw(3, 1, 0, k);
+        p.end();
+      }
+    d.queue.submit([enc.finish()]);
   }
   private changing: Promise<void> = Promise.resolve();
   private rebuilding = 0;
@@ -233,7 +389,8 @@ export class Renderer {
     this.rebuilding++;
     this.changing = this.changing
       .then(async () => {
-        const re = q.msaa !== this.quality.msaa || q.shadow !== this.quality.shadow;
+        const o = this.quality,
+          re = q.msaa !== o.msaa || q.shadow !== o.shadow || q.taps !== o.taps || q.air !== o.air || q.rays !== o.rays;
         this.quality = q;
         this.w = 0;
         if (re && this.bgl) await this.build();
@@ -297,11 +454,8 @@ export class Renderer {
     });
     const over: GPUBlendState = {
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-    };
-    const mix: GPUBlendState = {
-      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-      alpha: { srcFactor: 'one', dstFactor: 'one' },
+      // Alpha is the share of skylight in a pixel. Things drawn over it only take away.
+      alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
     };
     const main = (
       module: GPUShaderModule,
@@ -309,14 +463,27 @@ export class Renderer {
       ds: GPUDepthStencilState,
       cull: GPUCullMode,
       blend?: GPUBlendState,
-      a2c = false,
+      constants: Record<string, number> = {},
     ): GPURenderPipelineDescriptor => ({
       layout,
       vertex: { module, entryPoint: 'vs', buffers },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: HDR, blend }] },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: HDR, blend }], constants: { TAPS: q.taps, ...constants } },
       primitive: { topology: 'triangle-list', cullMode: cull },
       depthStencil: ds,
-      multisample: { count: q.msaa, alphaToCoverageEnabled: a2c && q.msaa > 1 },
+      multisample: { count: q.msaa },
+    });
+    /** The same thing seen in the mirror: one sample, simple light. */
+    const flip = (
+      module: GPUShaderModule,
+      buffers: GPUVertexBufferLayout[],
+      ds: GPUDepthStencilState,
+      entryPoint = 'fsMirror',
+    ): GPURenderPipelineDescriptor => ({
+      layout,
+      vertex: { module, entryPoint: 'vs', buffers },
+      fragment: { module, entryPoint, targets: [{ format: HDR }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: ds,
     });
     const shade = (module: GPUShaderModule, buffers: GPUVertexBufferLayout[]): GPURenderPipelineDescriptor => ({
       layout,
@@ -344,9 +511,16 @@ export class Renderer {
     const orbit = d.createShaderModule({ code: orbitSrc, label: 'orbit' });
     await Promise.all([
       make('ground', main(M.ground, groundV, depth(true), 'none')),
-      make('things', main(M.things, thingV, depth(true), 'none', undefined, true)),
+      make('things', main(M.things, thingV, depth(true), 'none', undefined, { SAMPLES: q.msaa })),
+      make('solid', {
+        ...main(M.things, thingV, depth(true), 'none'),
+        fragment: { module: M.things, entryPoint: 'solid', targets: [{ format: HDR }], constants: { TAPS: q.taps } },
+      }),
+      make('groundFlip', flip(M.ground, groundV, depth(true))),
+      make('thingFlip', flip(M.things, thingV, depth(true))),
+      make('skyFlip', flip(M.sky, [], depth(false, 'equal'), 'fs')),
       make('sky', main(M.sky, [], depth(false, 'equal'), 'none')),
-      make('water', main(M.water, [], depth(true), 'none', mix)),
+      make('water', main(M.water, [], depth(false), 'none', over)),
       make(
         'spark',
         main(
@@ -370,6 +544,8 @@ export class Renderer {
         vertex: { module: orbit, entryPoint: 'vs' },
         fragment: { module: orbit, entryPoint: 'fs', targets: [{ format: HDR }] },
       }),
+      ...(q.air ? this.airPipes() : []),
+      pp('halve', HDR),
       pp('bright', HDR),
       pp('down', HDR),
       pp('up', HDR, { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } }),
@@ -387,25 +563,70 @@ export class Renderer {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.shadowViews = [0, 1].map((i) => this.shadow.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
-    // While drawing a shadow layer the shader must not also see it: bind a stand-in.
-    const dummy = d.createTexture({
-      size: [4, 4, 2],
-      format: 'depth32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+  }
+  private airPipes() {
+    const d = this.device,
+      q = this.quality,
+      ms = q.msaa > 1;
+    const code = common + airSrc.replace('DEPTH', ms ? 'texture_depth_multisampled_2d' : 'texture_depth_2d');
+    const module = d.createShaderModule({ code, label: 'air' });
+    this.bglAir = d.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 2, texture: { sampleType: 'depth', multisampled: ms } },
+        ...[1, 2, 3, 4].map((binding) => ({
+          binding,
+          visibility: 2,
+          texture: { sampleType: 'unfilterable-float' as const },
+        })),
+      ],
     });
-    const group = (b: GPUBuffer, t: GPUTexture) =>
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [this.bgl, this.bglAir] });
+    const make = async (n: string, formats: GPUTextureFormat[]) => {
+      this.pipes[n] = await d.createRenderPipelineAsync({
+        layout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: n,
+          targets: formats.map((format) => ({ format })),
+          constants: { STEPS: q.air, RAYS: q.rays },
+        },
+      });
+    };
+    return [make('shrink', ['r32float']), make('gather', [HDR, 'r8unorm']), make('smear', [HDR, 'r8unorm']), make('lay', [HDR])];
+  }
+  /** Bind groups that hold on to textures sized with the window. */
+  private binds() {
+    const d = this.device;
+    const group = (b: GPUBuffer, shadow: GPUTexture, mirror: GPUTexture) =>
       d.createBindGroup({
         layout: this.bgl,
         entries: [
           { binding: 0, resource: { buffer: b } },
-          { binding: 1, resource: t.createView({ dimension: '2d-array' }) },
+          { binding: 1, resource: shadow.createView({ dimension: '2d-array' }) },
           { binding: 2, resource: this.compare },
           { binding: 3, resource: this.town.createView() },
           { binding: 4, resource: this.linear },
+          { binding: 5, resource: this.detail.createView({ dimension: '2d-array' }) },
+          { binding: 6, resource: this.tile },
+          { binding: 7, resource: mirror.createView() },
         ],
       });
-    this.bind = group(this.ubo, this.shadow);
-    this.bindShadow = this.uboShadow.map((b) => group(b, dummy));
+    this.bind = group(this.ubo, this.shadow, this.mirror);
+    this.bindMirror = group(this.uboMirror, this.shadow, this.blank);
+    this.bindShadow = this.uboShadow.map((b) => group(b, this.blankShadow, this.blank));
+    if (!this.quality.air) return;
+    const air = (z = this.blank, a = this.blank, b = this.blank, scene = this.blank) =>
+      d.createBindGroup({
+        layout: this.bglAir,
+        entries: [this.depth, z, a, b, scene].map((t, binding) => ({ binding, resource: t.createView() })),
+      });
+    this.airBinds = {
+      shrink: air(),
+      gather: air(this.zed),
+      smear: air(this.zed, this.air[0], this.shade[0]),
+      lay: air(this.zed, this.air[1], this.shade[1], this.hdr),
+    };
   }
 
   private resize() {
@@ -425,17 +646,18 @@ export class Renderer {
     this.hdr?.destroy();
     this.msaa?.destroy();
     this.mips.forEach((m) => m.destroy());
+    for (const t of [this.mirror, this.zed, this.done, ...this.air, ...this.shade]) t?.destroy();
     this.depth = d.createTexture({
       size: [w, h],
       format: 'depth32float',
       sampleCount: this.quality.msaa,
-      usage: U.RENDER_ATTACHMENT,
+      usage: U.RENDER_ATTACHMENT | U.TEXTURE_BINDING,
     });
     this.hdr = d.createTexture({ size: [w, h], format: HDR, usage: U.RENDER_ATTACHMENT | U.TEXTURE_BINDING });
     this.msaa =
       this.quality.msaa > 1 ? d.createTexture({ size: [w, h], format: HDR, sampleCount: 4, usage: U.RENDER_ATTACHMENT }) : null;
     this.mips = [];
-    for (let i = 1; i <= 5; i++)
+    for (let i = 1; i <= 6; i++)
       this.mips.push(
         d.createTexture({
           size: [Math.max(1, w >> i), Math.max(1, h >> i)],
@@ -443,6 +665,25 @@ export class Renderer {
           usage: U.RENDER_ATTACHMENT | U.TEXTURE_BINDING,
         }),
       );
+    const make = (w: number, h: number, format: GPUTextureFormat, mipLevelCount = 1) =>
+      d.createTexture({
+        size: [Math.max(1, w), Math.max(1, h)],
+        format,
+        mipLevelCount,
+        usage: U.RENDER_ATTACHMENT | U.TEXTURE_BINDING,
+      });
+    const q = this.quality,
+      m = q.mirror;
+    const sizes = Math.min(5, 1 + Math.floor(Math.log2(Math.max(1, w * m, h * m))));
+    this.mirror = m ? make(Math.round(w * m), Math.round(h * m), HDR, sizes) : make(1, 1, HDR);
+    this.mirrorDepth?.destroy();
+    this.mirrorDepth = make(this.mirror.width, this.mirror.height, 'depth32float');
+    const [a, b] = q.air ? [w >> 1, h >> 1] : [1, 1];
+    this.zed = make(a, b, 'r32float');
+    this.air = [make(a, b, HDR), make(a, b, HDR)];
+    this.shade = [make(a, b, 'r8unorm'), make(a, b, 'r8unorm')];
+    this.done = q.air ? make(w, h, HDR) : make(1, 1, HDR);
+    this.binds();
   }
 
   /** Sun, sky and fog for an hour of the day. */
@@ -456,24 +697,28 @@ export class Renderer {
     const dir: V3 = night > 0.62 ? norm([-0.5, 0.72, -0.35]) : norm([dayDir[0], Math.max(dayDir[1], 0.07), dayDir[2]]);
     const strength = night > 0.62 ? ((night - 0.62) / 0.38) * 0.3 : Math.max(0, 1 - night / 0.62);
     const mix3 = (x: number[], y: number[], t: number) => x.map((v, i) => v + (y[i] - v) * t);
-    let top = mix3([0.18, 0.31, 0.45], [0.012, 0.02, 0.05], night),
-      low = mix3([0.82, 0.62, 0.45], [0.045, 0.05, 0.085], night);
-    top = mix3(top, [0.17, 0.33, 0.56], L.green * (1 - night) * 0.8);
-    low = mix3(low, [0.66, 0.74, 0.78], L.green * (1 - night) * 0.65);
+    let top = mix3([0.12, 0.27, 0.5], [0.016, 0.028, 0.075], night),
+      low = mix3([0.84, 0.64, 0.46], [0.055, 0.066, 0.12], night);
+    top = mix3(top, [0.09, 0.27, 0.62], L.green * (1 - night) * 0.8);
+    low = mix3(low, [0.6, 0.74, 0.86], L.green * (1 - night) * 0.65);
     top = mix3(top, [0.24, 0.16, 0.24], dusk * 0.6 * (1 - night));
     low = mix3(low, [1.0, 0.42, 0.16], dusk * 0.8 * (1 - night * 0.6));
     if (L.storm > 0) {
       top = mix3(top, [0.2, 0.15, 0.12], L.storm * 0.8);
       low = mix3(low, [0.42, 0.28, 0.18], L.storm * 0.8);
     }
-    let sun = night > 0.62 ? [0.5, 0.62, 0.95] : mix3([2.9, 2.35, 1.75], [3.1, 1.15, 0.42], dusk);
+    let sun = night > 0.62 ? [0.72, 0.92, 1.5] : mix3([3.3, 2.7, 2.0], [3.6, 1.45, 0.52], dusk);
     sun = sun.map((v) => v * strength * (1 - L.storm * 0.6));
     g.set([...dir, strength], 68);
     g.set([...sun, 1], 72);
     g.set([...top, 0], 76);
     g.set([...low, 0], 80);
-    g.set([...mix3([0.3, 0.2, 0.14], [0.02, 0.022, 0.034], night), 0.00052 * (1 + L.storm * 5) * (1 - L.green * 0.3)], 84);
+    g.set([...mix3([0.3, 0.2, 0.14], [0.024, 0.027, 0.044], night), 0.00043 * (1 + L.storm * 5) * (1 - L.green * 0.3)], 84);
     g.set([L.green, night, 1, this.quality.shadow ? 1 : 0], 88);
+    // Morning hangs low over the ground and burns off by ten. Evenings bring a little back.
+    const early = Math.exp(-((L.hour - 6.6) ** 2) / 2.6);
+    const mist = 0.0006 + early * 0.0045 + dusk * 0.0016 + night * 0.003 + L.storm * 0.02;
+    g.set([L.studio ? 0 : mist, L.studio ? 1 : 0, 0, 0], 256);
     return { dir, night };
   }
 
@@ -512,7 +757,31 @@ export class Renderer {
     g.set([...(L.tint ?? [1, 1, 1]), L.sat ?? 1], 100);
     g.set([L.mark, L.power, L.storm, L.seed ?? 0], 104);
     RESOURCES.forEach((r: any, i: number) => g.set([...toLinear(hex(r.color)), 1], 108 + i * 4));
+    const tall = Math.tan(L.fov / 2),
+      gaze = norm([L.at[0] - L.eye[0], L.at[1] - L.eye[1], L.at[2] - L.eye[2]]);
+    g.set([(tall * this.w) / this.h, tall, 0, 0, ...gaze, 0], 260);
+    // One mirror a frame: puddles and paving at home, open water further out.
+    const out = Math.max(Math.abs(L.focus[0]), Math.abs(L.focus[2])),
+      sea = out > 400,
+      level = sea ? WATER : 0;
+    let shine = sea ? (out - 400) / 40 : Math.min((400 - out) / 40, (150 - L.eye[1]) / 60);
+    if (!q.mirror || L.studio || L.eye[1] < level + 0.1 || (sea && !this.terrain.wet)) shine = 0;
+    shine = Math.min(1, Math.max(0, shine));
+    const flipped = vp.slice() as typeof vp;
+    for (let i = 0; i < 4; i++) {
+      flipped[12 + i] += 2 * level * vp[4 + i];
+      flipped[4 + i] = -vp[4 + i];
+    }
+    g.set(flipped, 236);
+    g.set([level, shine, 0, sea ? 1 : 0], 252);
     d.queue.writeBuffer(this.ubo, 0, g);
+    if (shine) {
+      const m = g.slice();
+      m.set(flipped, 0);
+      m.set(invert(flipped), 16);
+      m[65] = 2 * level - L.eye[1];
+      d.queue.writeBuffer(this.uboMirror, 0, m);
+    }
     for (let i = 0; i < 2; i++) {
       d.queue.writeBuffer(this.uboShadow[i], 0, g);
       d.queue.writeBuffer(this.uboShadow[i], 0, suns[i] as BufferSource);
@@ -529,9 +798,13 @@ export class Renderer {
     v.time = L.time;
     v.dt = dt;
     v.night = night;
+    // A mirror shows what stands above the top of the view.
+    const top = v.plane.slice(12, 16);
+    if (shine) v.plane.set([0, 0, 0, 1e9], 12);
     const n = L.studio ? this.pose(engine, L.studio) : engine.emit();
     if (n) d.queue.writeBuffer(this.inst, 0, engine.out, 0, n * 32);
-    this.terrain.update(L.eye, v.plane, q.tiles, q.reach > 600 ? 1.7 : 1.3);
+    v.plane.set(top, 12);
+    this.terrain.update(L.eye, v.plane, q.tiles, q.reach > 600 ? 1.7 : 1.3, shine > 0);
     if (this.mapTick++ % 6 === 0)
       d.queue.writeTexture({ texture: this.town }, engine.land.map, { bytesPerRow: 1280 }, [320, 320]);
     this.sparks.step(dt);
@@ -540,23 +813,43 @@ export class Renderer {
     const enc = d.createCommandEncoder();
     let tris = 0,
       draws = 0;
-    const things = (p: GPURenderPassEncoder, shadow: number) => {
+    let last: GPURenderPipeline | null = null;
+    const words = new Uint32Array(engine.out.buffer, engine.out.byteOffset, n * 8);
+    /** Any building here unfinished, or only a plan? */
+    const open = (at: number, count: number) => {
+      for (let i = at; i < at + count; i++) {
+        const w = words[i * 8 + 6];
+        if ((w & 0xc0000000) >>> 0 === 0x40000000 && ((w & 255) !== 255 || w & 0x800000)) return true;
+      }
+      return false;
+    };
+    const things = (p: GPURenderPassEncoder, shadow: number, mirror = false) => {
       p.setVertexBuffer(0, this.verts);
       p.setVertexBuffer(1, this.inst);
       p.setIndexBuffer(this.index, 'uint32');
-      for (let i = 0; i < v.draws; i++) {
-        const key = v.draw[i * 3],
-          mesh = this.lookup[(key / 3) | 0],
-          lod = key % 3;
-        if (!mesh || (shadow === 0 && lod === 2 && mesh.base < 24) || (shadow === 1 && mesh.base < 24 && lod === 2)) continue;
-        // Shadows never need the finest mesh.
-        const l = mesh.lods[shadow >= 0 && lod === 0 ? 1 : lod];
-        p.drawIndexed(l[1], v.draw[i * 3 + 2], l[0], l[2], v.draw[i * 3 + 1]);
-        if (shadow < 0) {
-          tris += (l[1] / 3) * v.draw[i * 3 + 2];
-          draws++;
+      const main = shadow < 0 && !mirror;
+      // Nearest meshes first, so they hide the rest before it is shaded.
+      for (let pass = 0; pass < (main ? 3 : 1); pass++)
+        for (let i = 0; i < v.draws; i++) {
+          const key = v.draw[i * 3],
+            mesh = this.lookup[(key / 3) | 0],
+            lod = key % 3,
+            at = v.draw[i * 3 + 1],
+            count = v.draw[i * 3 + 2];
+          if (!mesh || (main && lod !== pass)) continue;
+          if (lod === 2 && mesh.base < 24 && !main) continue;
+          if (main) {
+            const pipe = mesh.holes || (mesh.base >= 24 && open(at, count)) ? this.pipes.things : this.pipes.solid;
+            if (pipe !== last) p.setPipeline((last = pipe));
+          }
+          // Shadows and reflections never need the finest mesh.
+          const l = mesh.lods[mirror ? Math.min(lod + 1, 2) : shadow >= 0 && lod === 0 ? 1 : lod];
+          p.drawIndexed(l[1], count, l[0], l[2], at);
+          if (main) {
+            tris += (l[1] / 3) * count;
+            draws++;
+          }
         }
-      }
     };
     const land = (p: GPURenderPassEncoder, cull = 1e9) => {
       p.setVertexBuffer(0, this.terrain.verts);
@@ -568,11 +861,16 @@ export class Renderer {
         if (cull > 1e8) tris += this.terrain.indexCount / 3;
       }
     };
+    const stamp = this.query,
+      first = q.shadow ? 0 : shine ? 1 : 2;
+    const start = (n: number) =>
+      stamp && n === first ? { timestampWrites: { querySet: stamp, beginningOfPassWriteIndex: 0 } } : {};
     if (q.shadow)
       for (let i = 0; i < 2; i++) {
         const p = enc.beginRenderPass({
           colorAttachments: [],
           depthStencilAttachment: { view: this.shadowViews[i], depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+          ...(i ? {} : start(0)),
         });
         p.setBindGroup(0, this.bindShadow[i]);
         if (!L.studio) {
@@ -583,6 +881,34 @@ export class Renderer {
         things(p, i);
         p.end();
       }
+    if (shine) {
+      const p = enc.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.mirror.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: [0, 0, 0, 1],
+          },
+        ],
+        depthStencilAttachment: {
+          view: this.mirrorDepth.createView(),
+          depthClearValue: 0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+        },
+        ...start(1),
+      });
+      p.setBindGroup(0, this.bindMirror);
+      p.setPipeline(this.pipes.thingFlip);
+      things(p, -1, true);
+      p.setPipeline(this.pipes.groundFlip);
+      land(p);
+      p.setPipeline(this.pipes.skyFlip);
+      p.draw(3);
+      p.end();
+      this.blurMirror(enc);
+    }
     const target = this.hdr.createView();
     const p = enc.beginRenderPass({
       colorAttachments: [
@@ -598,12 +924,11 @@ export class Renderer {
         view: this.depth.createView(),
         depthClearValue: 0,
         depthLoadOp: 'clear',
-        depthStoreOp: 'discard',
+        depthStoreOp: q.air ? 'store' : 'discard',
       },
-      ...(this.query ? { timestampWrites: { querySet: this.query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {}),
+      ...start(2),
     });
     p.setBindGroup(0, this.bind);
-    p.setPipeline(this.pipes.things);
     things(p, -1);
     if (!L.studio) {
       p.setPipeline(this.pipes.ground);
@@ -619,7 +944,29 @@ export class Renderer {
       p.draw(6, this.sparks.count);
     }
     p.end();
-    this.post(enc, L.exposure ?? 1, L.sat ?? 1.06, L.time, L.fade);
+    if (q.air) {
+      const pass = (n: string, ...to: GPUTexture[]) => {
+        const p = enc.beginRenderPass({
+          colorAttachments: to.map((t) => ({
+            view: t.createView(),
+            loadOp: 'clear' as const,
+            storeOp: 'store' as const,
+            clearValue: [0, 0, 0, 1],
+          })),
+        });
+        p.setPipeline(this.pipes[n]);
+        p.setBindGroup(0, this.bind);
+        p.setBindGroup(1, this.airBinds[n]);
+        p.draw(3);
+        p.end();
+      };
+      pass('shrink', this.zed);
+      pass('gather', this.air[0], this.shade[0]);
+      pass('smear', this.air[1], this.shade[1]);
+      pass('lay', this.done);
+    }
+    this.timing = true;
+    this.post(enc, q.air ? this.done : this.hdr, L.exposure ?? 1, L.sat ?? 1.06, L.time, L.fade);
     if (this.query && this.queryRead && !this.reading) {
       enc.resolveQuerySet(this.query, 0, 2, this.queryBuf, 0);
       enc.copyBufferToBuffer(this.queryBuf, 0, this.queryRead, 0, 16);
@@ -654,8 +1001,39 @@ export class Renderer {
     return 1;
   }
 
+  /** Rough surfaces read smaller copies of the reflection. */
+  private blurMirror(enc: GPUCommandEncoder) {
+    const d = this.device,
+      pipe = this.postPipes.halve;
+    for (let i = 1; i < this.mirror.mipLevelCount; i++) {
+      const u = this.stepU[12 + i];
+      const w = Math.max(1, this.mirror.width >> (i - 1)),
+        h = Math.max(1, this.mirror.height >> (i - 1));
+      d.queue.writeBuffer(u, 0, new Float32Array([1 / w, 1 / h, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+      const view = (l: number) => this.mirror.createView({ baseMipLevel: l, mipLevelCount: 1 });
+      const p = enc.beginRenderPass({
+        colorAttachments: [{ view: view(i), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+      });
+      p.setPipeline(pipe);
+      p.setBindGroup(
+        0,
+        d.createBindGroup({
+          layout: pipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: view(i - 1) },
+            { binding: 1, resource: this.linear },
+            { binding: 2, resource: { buffer: u } },
+          ],
+        }),
+      );
+      p.draw(3);
+      p.end();
+    }
+  }
+
   private post(
     enc: GPUCommandEncoder,
+    scene: GPUTexture,
     exposure: number,
     sat: number,
     time: number,
@@ -672,12 +1050,12 @@ export class Renderer {
         new Float32Array([
           1 / src.width,
           1 / src.height,
-          this.quality.bloom ? 0.075 : 0,
+          this.quality.bloom ? 0.085 : 0,
           exposure,
           sat,
           0.62,
           time % 10,
-          0,
+          this.quality.msaa > 1 ? 0 : 1,
           ...fade,
         ]),
       );
@@ -689,6 +1067,9 @@ export class Renderer {
       if (extra) entries.push({ binding: 3, resource: extra.createView() });
       const p = enc.beginRenderPass({
         colorAttachments: [{ view: dst, loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+        ...(name === 'final_' && this.query && this.timing
+          ? { timestampWrites: { querySet: this.query, endOfPassWriteIndex: 1 } }
+          : {}),
       });
       p.setPipeline(pipe);
       p.setBindGroup(0, d.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
@@ -696,11 +1077,11 @@ export class Renderer {
       p.end();
     };
     if (this.quality.bloom) {
-      pass('bright', this.hdr, this.mips[0].createView(), 'clear');
-      for (let i = 1; i < 5; i++) pass('down', this.mips[i - 1], this.mips[i].createView(), 'clear');
-      for (let i = 4; i > 0; i--) pass('up', this.mips[i], this.mips[i - 1].createView(), 'load');
+      pass('bright', scene, this.mips[0].createView(), 'clear');
+      for (let i = 1; i < 6; i++) pass('down', this.mips[i - 1], this.mips[i].createView(), 'clear');
+      for (let i = 5; i > 0; i--) pass('up', this.mips[i], this.mips[i - 1].createView(), 'load');
     }
-    pass('final_', this.hdr, this.context.getCurrentTexture().createView(), 'clear', this.mips[0]);
+    pass('final_', scene, this.context.getCurrentTexture().createView(), 'clear', this.mips[0]);
   }
 
   orbit(L: OrbitLook) {
@@ -722,7 +1103,8 @@ export class Renderer {
     p.setBindGroup(0, this.orbitBind);
     p.draw(3);
     p.end();
-    this.post(enc, L.exposure ?? 1, 1.05, L.time, L.fade);
+    this.timing = false;
+    this.post(enc, this.hdr, L.exposure ?? 1, 1.05, L.time, L.fade);
     this.device.queue.submit([enc.finish()]);
   }
   /** Ray through a pixel, in page coordinates. */

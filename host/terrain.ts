@@ -13,6 +13,7 @@ interface Tile {
   used: number;
   edits: number;
   top: number;
+  low: number;
 }
 
 export class Terrain {
@@ -28,6 +29,8 @@ export class Terrain {
   private homeEdits = 0;
   draw: Tile[] = [];
   pending = 0;
+  /** Some ground in view lies under water. */
+  wet = false;
   constructor(device: GPUDevice, engine: Engine) {
     this.device = device;
     this.engine = engine;
@@ -68,6 +71,9 @@ export class Terrain {
     t.top = e.x.obm_tile(e.p.land, t.x, t.z, t.size, e.p.tile, 3663);
     this.device.queue.writeBuffer(this.verts, t.slot * STRIDE, e.memory.buffer, e.p.tile, STRIDE);
     t.edits = 0;
+    const y = new Float32Array(e.memory.buffer, e.p.tile, 3267);
+    t.low = y[0];
+    for (let i = 3; i < 3267; i += 3) if (y[i] < t.low) t.low = y[i];
   }
   private make(x: number, z: number, size: number): Tile | null {
     if (!this.free.length) {
@@ -77,13 +83,13 @@ export class Terrain {
       this.tiles.delete(old[0]);
       this.free.push(old[1].slot);
     }
-    const t = { x, z, size, slot: this.free.pop()!, used: this.frame, edits: 0, top: 0 };
+    const t = { x, z, size, slot: this.free.pop()!, used: this.frame, edits: 0, top: 0, low: 0 };
     this.device.queue.writeBuffer(this.info, t.slot * 16, new Float32Array([x, z, size, 0]));
     this.fill(t);
     this.tiles.set(`${x},${z},${size}`, t);
     return t;
   }
-  update(eye: number[], planes: Float32Array, budget: number, detail = 1.5) {
+  update(eye: number[], planes: Float32Array, budget: number, detail = 1.5, mirror = false) {
     this.frame++;
     this.draw = [];
     this.pending = 0;
@@ -107,12 +113,14 @@ export class Terrain {
         dz = Math.max(z - eye[2], 0, eye[2] - z - s);
       return Math.hypot(dx, dz, Math.max(0, eye[1] - 40) * 0.8);
     };
-    const visible = (t: Tile) => {
+    // What a mirror needs beyond the view is drawn at whatever detail is already there.
+    const visible = (t: Tile, any = false) => {
       const cx = t.x + t.size / 2,
         cz = t.z + t.size / 2,
         r = t.size * 0.71 + 130;
       for (let i = 0; i < 5; i++)
-        if (planes[i * 4] * cx + planes[i * 4 + 1] * 20 + planes[i * 4 + 2] * cz + planes[i * 4 + 3] < -r) return false;
+        if (!(any && i === 3) && planes[i * 4] * cx + planes[i * 4 + 1] * 20 + planes[i * 4 + 2] * cz + planes[i * 4 + 3] < -r)
+          return false;
       return true;
     };
     // The coarsest tiles come first and always, so nothing can leave a hole.
@@ -139,10 +147,11 @@ export class Terrain {
         if (ok) return true;
         this.draw.length = mark;
       }
-      if (visible(me)) this.draw.push(me);
+      if (visible(me, mirror)) this.draw.push(me);
       return true;
     };
     for (let z = -ROOT / 2; z < ROOT / 2; z += ROOT / 4)
       for (let x = -ROOT / 2; x < ROOT / 2; x += ROOT / 4) walk(x, z, ROOT / 4);
+    this.wet = this.draw.some((t) => t.low < -7);
   }
 }
