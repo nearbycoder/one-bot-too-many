@@ -4,13 +4,29 @@ import path from 'node:path';
 import { RESOURCES, STATS, ROLES, BUILDINGS, MARKS, MEGAS, CATS } from '../content/economy.mjs';
 import { TECHS, PERKS } from '../content/tech.mjs';
 import { EVENTS, FACTIONS } from '../content/story.mjs';
+import { MODULES, STAR_KINDS, SKIES, STARS, LANES, MEETINGS, LAST_MEETING } from '../content/sky.mjs';
 import { PROPS, FORMS } from '../content/props.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const res = Object.fromEntries(RESOURCES.map((r, i) => [r.id, i]));
 const stat = Object.fromEntries(STATS.map((r, i) => [r, i]));
 const tech = Object.fromEntries(TECHS.map((r, i) => [r.id, i]));
-const GIVES = ['', 'storage', 'signal', 'fab', 'build', 'belt', 'battery', 'terra', 'colony', 'gravity', 'courier', 'morale'];
+const GIVES = [
+  '',
+  'storage',
+  'signal',
+  'fab',
+  'build',
+  'belt',
+  'battery',
+  'terra',
+  'colony',
+  'gravity',
+  'courier',
+  'morale',
+  'station',
+];
+const GATES = ['', 'strength', 'lit', 'skies', 'last', 'worlds', 'stages'];
 export const FEATURES = [...new Set(TECHS.flatMap((t) => t.unlocks))].filter((f) => f !== 'mark');
 const f = (n) => (Number.isInteger(n) ? `${BigInt(n)}.0` : String(n));
 const need = (v, what) => {
@@ -59,6 +75,10 @@ out +=
     'P',
     PERKS.map((p) => p.id),
   ) +
+  consts(
+    'MEGA',
+    MEGAS.map((m) => m.id),
+  ) +
   '\n';
 // era w d h growth work power rate group cat | cost 4x2 | use 3x2 | make 3x2 | gives kind amount
 out += `pub const M_FORM: u64 = 0\npub const M_BLD: u64 = 24\npub const M_PROP: u64 = 96\npub const M_MEGA: u64 = 150\npub const MESHES: u64 = 176\n\n`;
@@ -85,7 +105,7 @@ out += table(
     ];
   }),
 );
-// era growth ranks | cost 3x2 | gives 4x2 | unlocks 2 | req 2 | mark
+// era growth ranks | cost 3x2 | gives 4x2 | unlocks 2 | req 2 | mark | gate kind amount
 out += table(
   'TECH',
   TECHS.map((t) => {
@@ -102,6 +122,8 @@ out += table(
       q[0] ?? -1,
       q[1] ?? -1,
       t.unlocks.includes('mark') ? 1 : 0,
+      t.gate ? need(GATES.indexOf(t.gate[0]) + 1 || undefined, t.gate[0]) - 1 : 0,
+      t.gate ? t.gate[1] : 0,
     ];
   }),
 );
@@ -132,6 +154,31 @@ out += table(
   'TRIBE',
   FACTIONS.map((v) => [need(stat[v.stat], v.stat), need(res[v.likes], v.likes)]),
 );
+// likes hates | gives 2x2
+const module = Object.fromEntries(MODULES.map((m, i) => [m.id, i + 1]));
+out += table(
+  'MODULE',
+  MODULES.map((m) => [need(module[m.likes], m.likes), need(module[m.hates], m.hates), ...pairs(m.gives, stat, 2)]),
+);
+out += table(
+  'SUN',
+  STAR_KINDS.map((k) => pairs(k.gives, stat, 2)),
+);
+out += table(
+  'SKY',
+  SKIES.map((k) => pairs(k.gives, stat, 2)),
+);
+out += table(
+  'STAR',
+  STARS.map((s) => [s.sky, s.depth]),
+);
+out += table('LANE', LANES);
+// two answers | gives 2x2 each. The last row is the last star's.
+out += table(
+  'MEET',
+  [...MEETINGS, LAST_MEETING].map((v) => v.choices.flatMap((q) => pairs(q.gives, stat, 2))),
+);
+out += `pub const MODULE_N: u64 = ${MODULES.length}\npub const SUN_N: u64 = ${STAR_KINDS.length}\npub const SKY_N: u64 = ${SKIES.length}\npub const STAR_N: u64 = ${STARS.length}\npub const LANE_N: u64 = ${LANES.length}\npub const MEET_N: u64 = ${MEETINGS.length}\n`;
 fs.writeFileSync(path.join(root, 'engine/src/tables.blood'), out);
 
 // ABI: read every @repr(C) struct in the engine.

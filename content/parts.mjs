@@ -90,6 +90,8 @@ export const STAT_NAMES = {
   colony: 'Colony growth',
   cost: 'Building cost',
   all: 'All work',
+  station: 'Stations',
+  voyage: 'Voyage speed',
 };
 // Named sets of buildings, bought in one go.
 export const STAMPS = [

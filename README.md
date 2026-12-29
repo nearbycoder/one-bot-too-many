@@ -6,9 +6,9 @@ You are one small robot in a very large scrapyard. You can build another one. Th
 
 ![Thousands of robots at work in a settlement of masts, smelters and solar fields](public/site/city.webp)
 
-One Bot Too Many is a 3D incremental automation game. You walk around picking up scrap, build a robot, and it picks up scrap too. A few minutes later there are hundreds of them hauling ore between machines you placed. After that come cities, megastructures, other planets, and numbers with silly names. You can walk through all of it, follow any robot home, or become it.
+One Bot Too Many is a 3D incremental automation game. You walk around picking up scrap, build a robot, and it picks up scrap too. A few minutes later there are hundreds of them hauling ore between machines you placed. After that come cities, megastructures, a ring of space stations that argue about where they sit, a chart of dark stars to light, and numbers with silly names. You can walk through all of it, follow any robot home, or become it.
 
-The simulation is written in [Blood](https://blood-lang.org/) and runs as one 250 KB WebAssembly file. The models are built from code with [Bloodshot](https://github.com/anomalyco/bloodshot). The renderer is hand-written WebGPU.
+The simulation is written in [Blood](https://blood-lang.org/) and runs as one 290 KB WebAssembly file. The models are built from code with [Bloodshot](https://github.com/anomalyco/bloodshot). The renderer is hand-written WebGPU.
 
 ## What you need
 
@@ -69,7 +69,7 @@ docs/        How the engine works, how saves work
 npm run check && npm test            # types; simulation rules, saves, fuzzing, watched against counted income
 npm run test:blood                   # Blood's own tests, needs setup
 npm run test:play                    # the opening, with real key presses; needs npm run dev
-npm run test:features                # gamepad, saves, every panel, the ending; needs npm run dev
+npm run test:features                # gamepad, saves, every panel, stations and voyages, the ending; needs npm run dev
 npm run build && npm run test:site   # the built site
 ```
 
@@ -92,7 +92,7 @@ Run `npm run bench:render` to measure your own machine.
 
 ## Known limits
 
-- A focused player can see the ending in roughly five hours, going by the pacing simulation. Replays with Echoes are faster. It is not yet the hundred-hour campaign it would like to be.
+- A first run takes nine to ten hours, going by the pacing simulation (`npm run bench:pacing`), which never dawdles. About three of those are the Orbital Era and three and a half the Stellar Era. A second run takes about an hour and a quarter, and later ones less. It is not yet the hundred-hour campaign it would like to be.
 - There is no multiplayer and no cloud save. The simulation is kept separate from the screen so that both are possible.
 - Only the settlement's own square, 640 metres across, can be built on and dug. The rest of the planet can be explored and claimed.
 - The map shows at most 1,024 buildings. Orders beyond that still count, but nothing new appears.

@@ -24,36 +24,12 @@ import {
 import { BIOMES, big, enough, share, sum, type Game } from '../game.ts';
 import { who } from '../meta.ts';
 import { clock, fmt, pct, picture, rate } from '../text.ts';
-import { root } from '../world.ts';
-import { gem, h, icon, Live, type Kid } from './dom.ts';
+import { effect, meter, thumb, type Panel } from './bits.ts';
+import { gem, h, icon, type Kid, type Live } from './dom.ts';
 import { cost, net, type Interface } from './ui.ts';
 import { drawMap } from './map.ts';
+import { ORBIT, CHART } from './sky.ts';
 
-export interface Panel {
-  id: string;
-  name: string;
-  icon: string;
-  when(g: Game): boolean;
-  badge?(g: Game): boolean | number;
-  draw(g: Game, el: HTMLElement, live: Live, ui: Interface): void;
-}
-const thumb = (id: string, alt = '') => {
-  const i = h<HTMLImageElement>('img.thumb', {
-    src: root() + 'thumbs/' + id + '.webp',
-    alt,
-    width: 84,
-    height: 84,
-    loading: 'lazy',
-  });
-  i.onerror = () => i.remove();
-  return h('span.shot', null, i);
-};
-const effect = (g: Bag) =>
-  Object.entries(g).map(([k, v]) => {
-    const low = k === 'drain' || k === 'botcost' || k === 'cost',
-      good = low ? v < 1 : v > 1;
-    return h('span.fx' + (good ? '' : '.bad'), null, `${STAT_NAMES[k] ?? k} ×${+v.toFixed(2)}`);
-  });
 const buyable = (g: Game, i: number) => BUILDINGS[i].era <= g.e.colony.era;
 const makes = (b: Building) => {
   const q = (o: Bag | undefined) =>
@@ -84,6 +60,16 @@ const GIVES: Record<string, (v: number) => string> = {
   gravity: () => 'Lighter construction',
   courier: () => 'Faster couriers',
   morale: (v) => `+${v} morale`,
+  station: () => 'Stronger stations',
+};
+/** What a discovery is waiting for, when it is not waiting for Data. */
+const GATES: Record<string, (now: number, need: number) => string> = {
+  worlds: (n, m) => `Colonies: ${n} of ${m}`,
+  strength: (n, m) => `Ring strength: ${n} of ${m}`,
+  stages: (n, m) => `Great Works stages: ${n} of ${m}`,
+  lit: (n, m) => `Stars lit: ${n} of ${m}`,
+  skies: (n, m) => `Constellations: ${n} of ${m}`,
+  last: () => 'Reach the last star on the chart',
 };
 const CATS: [string, string][] = [
   ['all', 'All'],
@@ -121,7 +107,6 @@ const slide = (min: number, max: number, step: number, v: number, on: (v: number
     'aria-label': label,
     oninput: (e: Event) => on(+(e.target as HTMLInputElement).value),
   });
-const meter = (live: Live, f: () => number, cls = '') => live.bar(h('div.bar' + cls), f);
 
 export const PANELS: Panel[] = [
   {
@@ -425,14 +410,33 @@ export const PANELS: Panel[] = [
       const ones = open.filter(([t]) => t.ranks === 1),
         many_ = open.filter(([t]) => t.ranks > 1).sort((a, b) => b[0].era - a[0].era || a[1] - b[1]);
       if (ones.length) el.append(h('h4', null, 'Discoveries'), ...ones.map(([t, i]) => row(t, i)));
+      // A closed door with only a gate left on it comes before the ones three rooms away.
+      const missing = (t: (typeof TECHS)[0]) => t.req.filter((q) => c.rank[(T as any)[q]] < 1);
+      const shut = TECHS.map((t, i) => [t, i] as const).filter(
+        ([t, i]) => !g.e.open(1, i) && c.rank[i] === 0 && t.era <= c.era + 1 && t.ranks === 1,
+      );
+      const gated = shut.filter(([t]) => t.gate && !missing(t).length),
+        far = shut.filter(([t]) => missing(t).length).slice(0, 5);
+      if (gated.length)
+        el.append(
+          h('h4', null, 'Something to do first'),
+          ...gated.map(([t, i]) => {
+            const now = () => val(g.e.ask(13, i));
+            return h(
+              'article.card.far',
+              null,
+              h('h3', null, icon('lock', 15), t.name),
+              h('p.dim', null, t.note),
+              live.text(h('p.facts'), () => GATES[t.gate![0]](Math.floor(now()), t.gate![1])),
+              meter(live, () => now() / t.gate![1]),
+            );
+          }),
+        );
       if (many_.length) el.append(h('h4', null, 'Improvements'), ...many_.map(([t, i]) => row(t, i)));
-      const next = TECHS.map((t, i) => [t, i] as const)
-        .filter(([t, i]) => !g.e.open(1, i) && c.rank[i] === 0 && t.era <= c.era + 1 && t.ranks === 1)
-        .slice(0, 5);
-      if (next.length)
+      if (far.length)
         el.append(
           h('h4', null, 'Further off'),
-          ...next.map(([t]) =>
+          ...far.map(([t]) =>
             h(
               'article.card.far',
               null,
@@ -441,8 +445,7 @@ export const PANELS: Panel[] = [
                 'p.dim',
                 null,
                 'Needs ' +
-                  t.req
-                    .filter((q) => c.rank[(T as any)[q]] < 1)
+                  missing(t)
                     .map((q) => TECHS[(T as any)[q]].name)
                     .join(' and '),
               ),
@@ -1140,6 +1143,8 @@ export const PANELS: Panel[] = [
         [3, 'Claim sites', 'Claims every site the scouts find.', true],
         [4, 'Megastructures', 'Pays for the next stage when it can.', g.has('mega')],
         [5, 'Found colonies', 'Settles the next world when frames allow.', g.has('colonies')],
+        [8, 'Keep the ring', 'Fits empty berths and raises the lowest station. Seating is left to you.', g.has('stations')],
+        [9, 'Sail on', 'Sends ships to the nearest stars, and always gives the first answer.', g.has('stars')],
         [6, 'Trade', 'Accepts every offer it can pay for.', g.has('factions')],
       ];
       for (const [i, n, t, on] of L) {
@@ -1397,6 +1402,8 @@ export const PANELS: Panel[] = [
       }
     },
   },
+  ORBIT,
+  CHART,
   {
     id: 'people',
     name: 'Neighbours',

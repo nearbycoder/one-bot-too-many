@@ -4,7 +4,10 @@ struct U_ {
   yaw: f32, pitch: f32, pop: f32, green: f32,
   ring: f32, basket: f32, moon: f32, gate: f32,
   tint: vec4f,
-  worlds: array<vec4f, 12>,                // log population, hue, spare, spare
+  worlds: array<vec4f, 12>,                // log population, hue, station colour (0 empty, -1 closed), level
+  counts: vec4f,                           // lit stars, lit lanes
+  stars: array<vec4f, 48>,                 // x, y, colour
+  lanes: array<vec4f, 54>,                 // from, to
 };
 @group(0) @binding(0) var<uniform> U: U_;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
@@ -23,6 +26,37 @@ fn fbm3(p: vec3f) -> f32 { var s = 0.0; var a = 0.5; var q = p; for (var i = 0; 
 fn n2(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2f(1, 0)), u.x), mix(h2(i + vec2f(0, 1)), h2(i + vec2f(1, 1)), u.x), u.y); }
 
 fn sphere(o: vec3f, d: vec3f, r: f32) -> f32 { let b = dot(o, d); let c = dot(o, o) - r * r; let h = b * b - c; if (h < 0.0) { return -1.0; } return -b - sqrt(h); }
+fn paint(v: f32) -> vec3f { let c = vec3f(floor(v / 65536.0), floor(v / 256.0) % 256.0, v % 256.0) / 255.0; return c * c; }
+/// Distance along the ray in x, face normal in yzw. Behind or missed is -1.
+fn block(o: vec3f, d: vec3f, h: vec3f) -> vec4f {
+  let m = 1.0 / d; let n = m * o; let k = abs(m) * h; let a = -n - k; let b = -n + k;
+  let near = max(max(a.x, a.y), a.z); let far = min(min(b.x, b.y), b.z);
+  if (near > far || far < 0.0) { return vec4f(-1.0); }
+  return vec4f(near, -sign(d) * step(a.yzx, a.xyz) * step(a.zxy, a.xyz));
+}
+/// Twelve berths on one slow turn, each a hull and two panels.
+fn stations(o: vec3f, d: vec3f, sun: vec3f, limit: f32, back: vec3f) -> vec3f {
+  var c = back; var close = select(limit, 1e9, limit < 0.0); let R = 1.38;
+  if (U.worlds[0].z < -0.5) { return c; }
+  for (var i = 0; i < 12; i++) {
+    let w = U.worlds[i]; if (w.z < -0.5) { continue; }
+    let a = f32(i) * 0.5235988 + U.time * 0.015; let q = vec3f(cos(a), 0.0, sin(a)) * R;
+    let b = max(-dot(o - q, d), 0.0); let miss = length(o - q + d * b);
+    if (miss > 0.13) { continue; }
+    if (w.z < 0.5) { if (b < close) { c += vec3f(1.0, 0.6, 0.25) * (1.0 - smoothstep(0.004, 0.009, miss)) * 0.7; } continue; }
+    let x = vec3f(cos(a), 0.0, sin(a)); let z = vec3f(-sin(a), 0.0, cos(a)); let e = o - q;
+    let oo = vec3f(dot(e, x), e.y, dot(e, z)); let dd = vec3f(dot(d, x), d.y, dot(d, z)) + 1e-5;
+    let size = 0.6 + 0.4 * clamp(w.w / 20.0, 0.0, 1.0); let tone = paint(w.z);
+    let hull = block(oo, dd, vec3f(0.022, 0.026, 0.036) * size); let wing = block(oo, dd, vec3f(0.095, 0.0025, 0.02) * size);
+    for (var k = 0; k < 2; k++) {
+      let t = select(wing, hull, k == 0); if (t.x < 0.0 || t.x > close) { continue; }
+      close = t.x; let n = t.y * x + vec3f(0.0, t.z, 0.0) + t.w * z;
+      let l = 0.12 + max(dot(n, sun), 0.0) * 1.1; let at_ = oo + dd * t.x;
+      c = select(vec3f(0.05, 0.09, 0.24) * l * 1.6, tone * l + vec3f(1.0, 0.8, 0.45) * step(0.6, fract(at_.z * 90.0)) * step(abs(at_.y), 0.007) * 0.9, k == 0);
+    }
+  }
+  return c;
+}
 fn starfield(d: vec3f) -> vec3f {
   var c = vec3f(0.0);
   for (var k = 0; k < 2; k++) {
@@ -93,6 +127,7 @@ fn planet(o: vec3f, d: vec3f, sun: vec3f, back: vec3f) -> vec3f {
       }
     }
   }
+  c = stations(o, d, sun, t, c);
   if (U.moon > 0.0) {
     let m = vec3f(cos(U.time * 0.05), 0.24, sin(U.time * 0.05)) * 2.5; let k = sphere(o - m, d, 0.2);
     if (k > 0.0 && (t < 0.0 || k < t)) { let n = normalize(o - m + d * k); c = vec3f(0.42, 0.38, 0.35) * (0.04 + max(dot(n, sun), 0.0)) + vec3f(1.0, 0.45, 0.1) * smoothstep(0.6, 0.75, n3(n * 9.0)) * U.moon * 1.6; }
@@ -147,6 +182,21 @@ fn galaxy(o: vec3f, d: vec3f, back: vec3f) -> vec3f {
     }
   }
   c += vec3f(1.0, 0.82, 0.58) * exp(-length(cross(o, d)) * 9.0) * 1.3;
+  // The chart, laid over the arm we live on: lit stars and the lanes between them.
+  let k = -o.y / d.y;
+  if (k > 0.0) {
+    let p = (o + d * k).xz; let w = 0.0016 * k; let q = p - vec2f(1.05, 0.35);
+    if (max(abs(q.x), abs(q.y)) < 0.75) {
+      for (var i = 0; i < i32(U.counts.y); i++) {
+        let l = U.lanes[i]; let ab = l.zw - l.xy; let v = p - l.xy; let e = v - ab * clamp(dot(v, ab) / dot(ab, ab), 0.0, 1.0);
+        c += vec3f(1.0, 0.6, 0.26) * (1.0 - smoothstep(w, w * 2.6, length(e))) * 0.55;
+      }
+      for (var i = 0; i < i32(U.counts.x); i++) {
+        let s = U.stars[i]; let e = length(p - s.xy);
+        c += paint(s.z) * (exp(-e / w * 0.32) * 1.5) + vec3f(1.0, 0.95, 0.85) * (1.0 - smoothstep(w * 2.2, w * 3.8, e)) * 1.6;
+      }
+    }
+  }
   return c;
 }
 @fragment fn fs(v: Out) -> @location(0) vec4f {

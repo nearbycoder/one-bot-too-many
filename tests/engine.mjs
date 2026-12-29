@@ -1,10 +1,13 @@
 // The rules of the simulation, checked without a browser.
-// node tests/engine.mjs [land|saves|economy|soak] : no argument runs them all.
+// node tests/engine.mjs [land|saves|economy|sky|soak] : no argument runs them all.
 import fs from 'node:fs';
 import { log10, loadEngine, val } from '../host/engine.ts';
 import { K, LAYOUT, R, T } from '../host/abi.ts';
 import * as save from '../game/save.ts';
 import { freshMeta } from '../game/meta.ts';
+import { fits, weight } from '../game/sky.ts';
+import { MODULES, STARS } from '../content/sky.mjs';
+import { TECHS } from '../content/tech.mjs';
 
 const bytes = fs.readFileSync(new URL('../public/engine.wasm', import.meta.url));
 const only = process.argv[2];
@@ -186,7 +189,7 @@ async function economy() {
     nan = 0;
   for (let i = 0; i < 4000; i++) {
     e.tick(0.5);
-    for (let r = 0; r < 24; r++) {
+    for (let r = 0; r < K.RES_N; r++) {
       const v = e.at('stock', r);
       if (v[0] < 0) low++;
       if (!Number.isFinite(v[0]) || !Number.isFinite(v[1])) nan++;
@@ -245,16 +248,103 @@ async function economy() {
   ok('and income does not jump', r1 > 0 && Math.abs(r2 / r1 - 1) < 0.2, `${r1.toFixed(1)} to ${r2.toFixed(1)} ore/s`);
 }
 
+/** The ring and the star chart, through the same calls the page makes. */
+async function sky() {
+  const e = await engine(),
+    c = e.colony,
+    r = dice(9);
+  const rich = () => {
+    for (let k = 0; k < K.RES_N; k++) c.stock.set([5, 60], k * 2);
+  };
+  // Runs from before there was anything up here still open, and can catch up.
+  for (const n of [2, 4, 7]) {
+    save.restore(e, await file(n));
+    e.restat();
+    for (let i = 0; i < 200; i++) e.tick(1);
+    ok(
+      `an era ${n} save from 1.0 has a dark sky and an empty ring`,
+      c.lit === 0 && c.strength === 0 && c.berths === 0 && Number.isFinite(log10(e.num('pop'))),
+    );
+  }
+  const moor = TECHS.findIndex((t) => t.id === 'moorings'),
+    sails = TECHS.findIndex((t) => t.id === 'sails');
+  rich();
+  ok('and can still research both', e.learn(moor) && (rich(), e.learn(sails)) && c.berths >= 3 && c.ships === 1);
+  rich();
+  ok('stars have kinds and people even then', e.voyage(1) && c.star_kind.some((k) => k > 0) && c.star_meet.some((k) => k > 0));
+
+  // The page predicts what a swap is worth. It has to be right.
+  save.restore(e, await file(5));
+  e.restat();
+  const n = c.berths;
+  let worst = 0;
+  for (let k = 0; k < 200; k++) {
+    rich();
+    const a = (r() * n) | 0,
+      b = (r() * n) | 0,
+      w = weight(c.berth, c.berth_lv, n),
+      was = c.strength;
+    if (k % 3) e.berth(a, 1 + ((r() * MODULES.length) | 0));
+    else e.swapBerths(a, b);
+    worst = Math.max(worst, Math.abs(c.strength / was / (weight(c.berth, c.berth_lv, n) / w) - 1));
+    for (let i = 0; i < n; i++) worst = Math.max(worst, Math.abs(val(e.ask(15, i)) - fits(c.berth, n)[i]));
+  }
+  ok('page and engine agree on every seating', n > 5 && worst < 1e-6, `${n} berths, ${worst.toExponential(1)}`);
+  const kinds = [...c.berth],
+    lv = [...c.berth_lv];
+  for (let k = 0; k < K.RES_N; k++) c.stock.set([0, 0], k * 2);
+  ok(
+    'nothing moves without fuel',
+    !e.swapBerths(0, 1) && !e.raiseBerth(0) && !e.berth(0, (kinds[0] % 8) + 1) && kinds.every((v, i) => v === c.berth[i]),
+  );
+  ok('levels survive the shuffle', lv.reduce((a, b) => a + b) === [...c.berth_lv].reduce((a, b) => a + b));
+
+  // Light every star, one answer at a time, and never the same one twice.
+  save.restore(e, await file(6));
+  e.restat();
+  let trips = 0;
+  const first = c.lit,
+    met = [...c.star].filter((s) => s === 1 || s === 2).length;
+  for (let k = 0; k < 4000 && c.lit < STARS.length - 1; k++) {
+    rich();
+    for (let i = 0; i < STARS.length; i++) {
+      if (c.star[i] === 2) e.answer(i, k & 1);
+      if (e.open(3, i) && e.voyage(i)) trips++;
+    }
+    e.tick(5);
+  }
+  ok('every star can be lit from a real run', c.lit === STARS.length - 1 && c.skies === 6, `${c.lit} lit`);
+  ok('with one voyage each', trips + met + first === STARS.length - 1, `${trips} voyages from ${first}`);
+  ok(
+    'and the end of the chart opens what it should',
+    val(
+      e.ask(
+        13,
+        TECHS.findIndex((t) => t.id === 'elsewhere'),
+      ),
+    ) === 1,
+  );
+  // Away for hours: ships arrive, and wait politely for an answer.
+  save.restore(e, await file(6));
+  c.rule[9] = 0;
+  const out = [...c.ship_to].filter(Boolean).length;
+  e.away(3600 * 3, 2000);
+  ok(
+    'voyages arrive while nobody is watching',
+    out > 0 && [...c.ship_to].filter(Boolean).length === 0 && [...c.star].filter((s) => s === 2).length >= out,
+  );
+}
+
 /** Do everything, in any order, for a long time. The engine traps on overflow, so a crash shows. */
 async function soak() {
   const e = await engine();
   let acts = 0;
   const count = (k) => LAYOUT.Colony.fields[k][2];
-  for (const seed of [1, 2, 3, 4]) {
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
     const r = dice(seed * 101),
       i = (n) => (r() * n) | 0;
     if (seed === 1) e.begin(seed);
-    else save.restore(e, await file([2, 4, 7][seed - 2]));
+    else save.restore(e, await file([2, 4, 7, 5, 6][seed - 2]));
     const c = e.colony,
       h = e.hero;
     if (seed > 1) c.feature.fill(1);
@@ -262,7 +352,7 @@ async function soak() {
     try {
       for (let k = 0; k < 900; k++) {
         const dt = [0.0005, 0.016, 0.05, 1][i(4)];
-        const act = i(24);
+        const act = i(32);
         last = `${seed}/${k} act ${act}`;
         acts++;
         if (act === 0) e.build(i(count('built')));
@@ -288,6 +378,14 @@ async function soak() {
         if (act === 15) for (let q = 0; q < 20; q++) e.replicate();
         if (act === 16) c.rule[i(4)] = i(2);
         if (act === 17) e.mend(i(3));
+        // Past the ends on purpose: an index the page got wrong must be refused, not obeyed.
+        if (act === 24) e.berth(i(14), i(10));
+        if (act === 25) e.raiseBerth(i(14));
+        if (act === 26) e.swapBerths(i(14), i(14));
+        if (act === 27) e.voyage(i(K.STAR_N + 2));
+        if (act === 28) for (let q = 0; q < K.STAR_N + 2; q++) e.answer(q, i(2));
+        if (act === 29) c.rule[8 + i(2)] = i(2);
+        if (act === 30) for (let q = 11; q < 17; q++) e.ask(q, i(130), i(3));
         if (act === 18) {
           const p = 10 ** (r() * 4);
           c.pop.set([p / 10 ** Math.floor(Math.log10(p)), Math.floor(Math.log10(p)) + i(280)]);
@@ -390,7 +488,7 @@ function view(e, r) {
   v.ghost_z = h.z;
 }
 
-for (const [name, run] of Object.entries({ land, saves, economy, culling, soak }))
+for (const [name, run] of Object.entries({ land, saves, economy, sky, culling, soak }))
   if (!only || only === name) {
     const t = performance.now();
     await run();

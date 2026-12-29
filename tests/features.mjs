@@ -1,6 +1,6 @@
 // Everything a player can reach that the opening play-through does not touch,
 // driven through the real interface. node tests/features.mjs [part] [url]
-// Parts: early, saves, late, end, touch. Run them side by side; each opens its own browser.
+// Parts: early, saves, late, sky, end, touch. Run them side by side; each opens its own browser.
 import fs from 'node:fs';
 import { launch, openGame } from '../tools/browser.mjs';
 
@@ -54,7 +54,11 @@ const start = async (p) => {
 };
 /** Import through the pause menu, as a player would. */
 const importSave = async (p, n, buffer = saveFile(n)) => {
-  if (!(await p.locator('.pause').count())) await p.keyboard.press('Escape');
+  // Escape puts away a tool or a panel first, and only then opens the menu.
+  for (let i = 0; i < 4 && !(await p.locator('.pause').count()); i++) {
+    await p.keyboard.press('Escape');
+    await wait(p, 60);
+  }
   await p
     .locator('.pause input[type=file]')
     .setInputFiles({ name: 'x.obot', mimeType: 'application/octet-stream', buffer: Buffer.from(buffer) });
@@ -327,7 +331,7 @@ if (part === 'late') {
     game.ui.refresh();
   });
   const n = await p.locator('.dock button').count();
-  ok('panels available', n >= 9, String(n));
+  ok('panels available', n >= 13, String(n));
   for (let i = 0; i < n; i++) {
     await p.locator('.dock button').nth(i).click();
     await wait(p, 160);
@@ -371,6 +375,141 @@ if (part === 'late') {
       return d / t.n > 0.7;
     }),
   );
+  await finish(p);
+  await p.context().close();
+}
+
+if (part === 'sky') {
+  const p = await open();
+  await start(p);
+  await importSave(p, 5);
+  if (await p.locator('.away').count()) await p.getByRole('button', { name: 'Back to work' }).click();
+  // Plenty of everything, so that only the rules can say no.
+  const rich = () =>
+    p.evaluate(() => {
+      const c = game.e.colony;
+      for (let r = 0; r < 27; r++) c.stock.set([5, 40], r * 2);
+    });
+  const ring = () =>
+    p.evaluate(() => {
+      const c = game.e.colony;
+      return { kinds: [...c.berth], levels: [...c.berth_lv], open: c.berths, strength: c.strength };
+    });
+  await p.locator('.dock button', { hasText: 'Orbit' }).click();
+  await wait(p, 200);
+  let a = await ring();
+  ok(
+    'the ring shows twelve berths, open ones first',
+    (await p.locator('.berth').count()) === 12 && (await p.locator('.berth:enabled').count()) === a.open,
+    `${a.open} open, strength ${a.strength.toFixed(0)}`,
+  );
+  await shot(p, 'orbit');
+  await rich();
+  await p.locator('.berth').nth(1).click();
+  await p.getByRole('button', { name: 'Raise' }).click();
+  await wait(p, 200);
+  let b = await ring();
+  ok('Raise adds a level and strength', b.levels[1] === a.levels[1] + 1 && b.strength > a.strength);
+  // Moving shows what each swap would do, and the promise is kept.
+  await rich();
+  await p.getByRole('button', { name: 'Move' }).click();
+  await wait(p, 100);
+  const promise = await p.locator('.berth').nth(4).innerText();
+  await shot(p, 'moving');
+  await p.locator('.berth').nth(4).click();
+  await wait(p, 200);
+  a = b;
+  b = await ring();
+  const got = Math.round((b.strength / a.strength - 1) * 100),
+    said = Number(promise.replace('−', '-').replace(/[+%]/g, ''));
+  ok(
+    'a swap changes strength by what it said',
+    b.kinds[4] === a.kinds[1] && b.kinds[1] === a.kinds[4] && Math.abs(got - said) <= 1,
+    `${promise}, got ${got}%`,
+  );
+  await rich();
+  await p.locator('.kind').first().click();
+  await wait(p, 200);
+  ok('a station can be turned into another', (await ring()).kinds[4] !== b.kinds[4]);
+  // Research says what a closed discovery is waiting for.
+  await p.locator('.dock button', { hasText: 'Research' }).click();
+  await wait(p, 200);
+  ok(
+    'Research shows progress towards a gate',
+    /(Colonies|Ring strength|Great Works stages): \d+ of \d+/.test(await p.locator('.drawer.on').innerText()),
+  );
+  await shot(p, 'research');
+  await p.keyboard.press('Escape');
+  await p.evaluate(() => {
+    world.cam.want = 1500;
+    world.cam.spaceWant = 0.55;
+  });
+  await wait(p, 1800);
+  await shot(p, 'stations');
+  await p.evaluate(() => {
+    world.cam.space = world.cam.spaceWant = 0;
+  });
+
+  await importSave(p, 6);
+  if (await p.locator('.away').count()) await p.getByRole('button', { name: 'Back to work' }).click();
+  if (await p.locator('.veil').count()) await p.keyboard.press('Escape');
+  await p.locator('.dock button', { hasText: 'Stars' }).click();
+  await wait(p, 300);
+  const chart = () =>
+    p.evaluate(() => {
+      const c = game.e.colony;
+      return {
+        lit: c.lit,
+        out: [...c.ship_to].filter(Boolean).length,
+        wait: [...c.star].filter((s) => s === 2).length,
+        ships: c.ships,
+      };
+    });
+  await shot(p, 'chart');
+  // Answer whoever came in while we were away, then send every ship out.
+  let s = await chart();
+  for (; s.wait; s = await chart()) {
+    await p.locator('.choice').first().click();
+    await wait(p, 120);
+  }
+  await rich();
+  for (let i = s.out; i < s.ships; i++) {
+    await p
+      .getByRole('button', { name: /^Sail to/ })
+      .first()
+      .click();
+    await wait(p, 150);
+  }
+  let z = await chart();
+  ok('ships leave until none are at home', z.out === z.ships, `${z.out} of ${z.ships}`);
+  await rich();
+  await p
+    .getByRole('button', { name: /^Sail to/ })
+    .first()
+    .click();
+  await wait(p, 100);
+  ok('and no more than that', (await chart()).out === z.ships);
+  await shot(p, 'sailing');
+  await p.evaluate(() => game.e.colony.ship_left.fill(0.01));
+  await wait(p, 900);
+  z = await chart();
+  ok('arrivals ask their question', z.wait === z.ships && (await p.locator('.meet').count()) === z.ships, `${z.wait} waiting`);
+  ok(
+    'and say so',
+    (await p.locator('.toast').allTextContents()).some((t) => /reached/.test(t)),
+  );
+  await shot(p, 'meeting');
+  await p.locator('.choice').nth(1).click();
+  await wait(p, 600);
+  s = await chart();
+  ok('an answer lights the star', s.lit === z.lit + 1 && s.wait === z.wait - 1, `${s.lit} lit`);
+  await p.keyboard.press('Escape');
+  await p.evaluate(() => {
+    world.cam.want = 1500;
+    world.cam.spaceWant = 3.1;
+  });
+  await wait(p, 2600);
+  await shot(p, 'galaxy');
   await finish(p);
   await p.context().close();
 }
@@ -475,6 +614,23 @@ if (part === 'touch') {
   await p.getByRole('button', { name: 'Place here' }).tap();
   await wait(p, 200);
   ok('tap a spot, then Place here, builds it', (await p.evaluate(() => game.e.town.n)) === 2);
+  // The two widest panels, on the narrowest screen.
+  await importSave(p, 6);
+  if (await p.locator('.away').count()) await p.getByRole('button', { name: 'Back to work' }).click();
+  if (await p.locator('.veil').count()) await p.keyboard.press('Escape');
+  for (const name of ['Orbit', 'Stars']) {
+    await p.locator('.dock button', { hasText: name }).tap();
+    await wait(p, 300);
+    const wide = await p.locator('.drawer.on .scroll').evaluate((e) => e.scrollWidth - e.clientWidth);
+    ok(`${name} fits a phone`, wide <= 1, `${wide} px over`);
+    await shot(p, name.toLowerCase());
+    if (name === 'Orbit') {
+      await p.locator('.berth').nth(5).tap();
+      ok('a berth can be tapped', (await p.locator('.berth').nth(5).getAttribute('aria-pressed')) === 'true');
+    }
+    await p.locator('.drawer.on header button').tap();
+    await wait(p, 200);
+  }
   await finish(p);
 }
 

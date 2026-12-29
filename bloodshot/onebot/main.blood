@@ -148,6 +148,7 @@ priv fn film() -> bloodshot.Scene<Studio> fails { bloodshot.Error } {
     plants(mut studio, mut bank)
     nature(mut studio, mut bank)
     giants(mut studio, mut bank)
+    aloft(mut studio, mut bank)
     let seq = bloodshot.Seq.new()
     let _ = seq.beat("Studio")
     seq.seek(bloodshot.ms(4000))

@@ -10,6 +10,8 @@ pub const RULE_MEGA: u64 = 4
 pub const RULE_WORLD: u64 = 5
 pub const RULE_TRADE: u64 = 6
 pub const RULE_KEEP: u64 = 7
+pub const RULE_BERTH: u64 = 8
+pub const RULE_SAIL: u64 = 9
 
 @inline priv fn row(i: u64, k: u64) -> f64 { BLD[i * BLD_STRIDE + k] }
 
@@ -184,7 +186,7 @@ pub fn direct(mut c: Colony, mut t: Town, mut l: Land, force: bool) -> u32 {
             if c.pop.ge(c.cap.by(0.86)) { let _ = buy(mut c, mut t, mut l, B_MAST) }
             if c.flow < 0.95 && c.era >= 1.0 { let _ = buy(mut c, mut t, mut l, if can_build(c, B_RAIL) { B_RAIL } else { B_BELT }) }
             let full: u32 = 0
-            for r in 0..R_DATA { if c.stock[r].ge(c.store.by(0.93)) { full += 1 } }
+            for r in 0..RES_N { if r != R_DATA && c.stock[r].ge(c.store.by(0.93)) { full += 1 } }
             if full >= 2 || c.stock[R_SCRAP].ge(c.store.by(0.9)) { let _ = buy(mut c, mut t, mut l, B_DEPOT) }
             // Then grow.
             if c.era >= 1.0 {
@@ -196,7 +198,7 @@ pub fn direct(mut c: Colony, mut t: Town, mut l: Land, force: bool) -> u32 {
                 }
                 let (_i, _q, miss) = next_tech(c)
                 if miss < 32 {
-                    let m = if miss == R_DATA && c.era >= 3.0 && can_build(c, B_OBSERVATORY) { B_OBSERVATORY } else if miss == R_DATA { B_LAB } else { maker(c, miss, 0) }
+                    let m = if miss == R_DATA && c.era >= 6.0 && can_build(c, B_TELESCOPE) { B_TELESCOPE } else if miss == R_DATA && c.era >= 3.0 && can_build(c, B_OBSERVATORY) { B_OBSERVATORY } else if miss == R_DATA { B_LAB } else { maker(c, miss, 0) }
                     let _ = buy(mut c, mut t, mut l, m)
                 }
                 // Keep one of everything, then feed the emptiest shelf.
@@ -205,7 +207,8 @@ pub fn direct(mut c: Colony, mut t: Town, mut l: Land, force: bool) -> u32 {
                 for i in 1..BLD_N {
                     if c.built[i] + c.queued[i] < 1.0 && row(i, 0) <= c.era && i != B_BURNER { let _ = buy(mut c, mut t, mut l, i) }
                 }
-                for r in 0..R_DATA {
+                for r in 0..RES_N {
+                    if r == R_DATA { continue }
                     let s = c.stock[r].share(c.store)
                     if s < low && maker(c, r, 0) != 99 {
                         low = s
@@ -235,6 +238,8 @@ pub fn direct(mut c: Colony, mut t: Town, mut l: Land, force: bool) -> u32 {
     if force || c.rule[RULE_WORLD] > 0.0 {
         for i in 0..WORLDS { if found_world(mut c, i) { c.spree += 1.0 } }
     }
+    if force || c.rule[RULE_BERTH] > 0.0 { c.spree += man_stations(mut c) }
+    if force || c.rule[RULE_SAIL] > 0.0 { c.spree += man_ships(mut c) }
     if (force || c.rule[RULE_TRADE] > 0.0) && has(c, F_FACTIONS) {
         for i in 0..3u64 { if trade(mut c, i) { c.spree += 1.0 } }
     }
@@ -329,7 +334,7 @@ priv fn offer(mut c: Colony, mut rng: u32, i: u64) {
     let best: f64 = -1.0
     // They ask for something you have plenty of and pay in something you lack.
     for r in 0..=top {
-        if c.total[r].m <= 0.0 { continue }
+        if r == R_FRAME || c.total[r].m <= 0.0 { continue }
         let s = c.stock[r].share(c.store) + roll(mut rng).to_f64() * 0.5 + (if TRIBE[i * TRIBE_STRIDE + 1] == r.to_f64() { 0.4 } else { 0.0 })
         if s > best {
             best = s
@@ -339,7 +344,8 @@ priv fn offer(mut c: Colony, mut rng: u32, i: u64) {
     let get = R_SCRAP
     let low: f64 = 9.0
     for r in 0..=top {
-        if r == give || c.total[r].m <= 0.0 { continue }
+        // Nobody else builds frames, so nobody can sell them.
+        if r == give || r == R_FRAME || c.total[r].m <= 0.0 { continue }
         let s = c.stock[r].share(c.store) + roll(mut rng).to_f64() * 0.5
         if s < low {
             low = s

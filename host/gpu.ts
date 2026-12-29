@@ -63,7 +63,12 @@ export interface OrbitLook {
   moon: number;
   gate: number;
   tint: V3;
-  worlds: [number, number][];
+  /** Log population, hue, station colour (0 empty, -1 closed), station level. */
+  worlds: [number, number, number, number][];
+  /** Lit stars: x, y, colour. */
+  stars: [number, number, number][];
+  /** Lit lanes: x, y to x, y. */
+  lanes: [number, number, number, number][];
   time: number;
   exposure?: number;
   fade?: [number, number, number, number];
@@ -204,7 +209,7 @@ export class Renderer {
     this.stepU = Array.from({ length: 12 }, () =>
       d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
     );
-    this.orbitU = d.createBuffer({ size: 256 + 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.orbitU = d.createBuffer({ size: 1920, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     if (d.features.has('timestamp-query')) {
       this.query = d.createQuerySet({ type: 'timestamp', count: 2 });
       this.queryBuf = d.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
@@ -702,9 +707,12 @@ export class Renderer {
     if (this.rebuilding) return;
     if (this.lost) return;
     this.resize();
-    const f = new Float32Array(72);
+    const f = new Float32Array(480);
     f.set([this.w, this.h, L.time, L.zoom, L.yaw, L.pitch, L.pop, L.green, L.ring, L.basket, L.moon, L.gate, ...L.tint, 1]);
-    L.worlds.forEach((w, i) => f.set([w[0], w[1], 0, 0], 16 + i * 4));
+    L.worlds.forEach((w, i) => f.set(w, 16 + i * 4));
+    f.set([L.stars.length, L.lanes.length], 64);
+    L.stars.forEach((q, i) => f.set(q, 68 + i * 4));
+    L.lanes.forEach((q, i) => f.set(q, 260 + i * 4));
     this.device.queue.writeBuffer(this.orbitU, 0, f);
     const enc = this.device.createCommandEncoder();
     const p = enc.beginRenderPass({

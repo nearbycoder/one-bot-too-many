@@ -6,7 +6,8 @@ import { BUILDINGS, ERAS, EVENTS, GOALS, LOGS, MARKS, RESOURCES } from '../conte
 import { enough, share, sum, type Away, type Game, type Ui } from '../game.ts';
 import { clock, fmt, rate } from '../text.ts';
 import { gem, h, icon, Live } from './dom.ts';
-import { PANELS, type Panel } from './panels.ts';
+import type { Panel } from './bits.ts';
+import { PANELS } from './panels.ts';
 import { awayCard, pauseMenu, photoBar } from './screens.ts';
 
 export const cost = (g: Game, live: Live, rows: () => [number, N][]) => {
@@ -265,7 +266,11 @@ export class Interface implements Ui {
                 ? 'worlds'
                 : k === 'runs'
                   ? 'again'
-                  : 'robots',
+                  : k === 'berths' || k === 'strength'
+                    ? 'orbit'
+                    : k === 'lit' || k === 'skies' || k === 'star'
+                      ? 'stars'
+                      : 'robots',
     );
   }
   private buttons() {

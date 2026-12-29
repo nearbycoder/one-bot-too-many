@@ -1,6 +1,6 @@
 import { log10, val, type Engine, type N } from '../host/engine.ts';
 import { PRESETS } from '../host/gpu.ts';
-import { B, F, FORM, K, R, T } from '../host/abi.ts';
+import { B, F, FORM, K, LAYOUT, R, T } from '../host/abi.ts';
 import { clamp, hex, pack8, toLinear, type V3 } from '../host/math.ts';
 import {
   AWARDS,
@@ -15,9 +15,12 @@ import {
   PARTS,
   RESOURCES,
   ROLES,
+  SKIES,
+  STARS,
   STATS,
   TECHS,
 } from './content.ts';
+import { berths, fits, grumbles, skyDone } from './sky.ts';
 import { Controls } from './input.ts';
 import { Sound } from './audio.ts';
 import { freshMeta, SETTINGS, who, type Meta, type Pattern, type Settings } from './meta.ts';
@@ -113,6 +116,8 @@ export class Game {
   private era = 0;
   private mark = 0;
   private stages = 0;
+  private arrivals = 0;
+  private lit = 0;
   private hold = 0;
   private holdRate = 0;
   private lowFps = 0;
@@ -172,7 +177,7 @@ export class Game {
   // ---- runs ----------------------------------------------------------------
   fresh(slot: number, name: string, mode: number, seed: number) {
     const e = this.e;
-    new Uint8Array(e.memory.buffer, e.p.colony, 9616).fill(0);
+    new Uint8Array(e.memory.buffer, e.p.colony, LAYOUT.Colony.size).fill(0);
     this.slot = slot;
     this.meta = freshMeta(name, mode);
     e.begin(seed);
@@ -264,6 +269,8 @@ export class Game {
     this.era = c.era;
     this.mark = c.mark;
     this.stages = sum(c.mega_stage);
+    this.arrivals = c.news;
+    this.lit = c.lit;
     this.unlocked = new Set(Object.keys(F).filter((k) => c.feature[(F as any)[k]]));
     this.speed = c.mode === 3 ? 3 : 1;
     w.cam.pan = [0, 0, 0];
@@ -366,6 +373,14 @@ export class Game {
       regard: Math.min(...c.regard.slice(0, 3)),
       possessed: this.everPossessed,
       logs: this.meta.logs.length,
+      allLogs: LOGS.length,
+      berths: berths(c),
+      strength: c.strength,
+      glad: fits(c.berth, c.berths).filter((f) => f > 1.05).length,
+      grumbles: grumbles(c.berth, c.berths),
+      lit: c.lit,
+      skies: c.skies,
+      sailing: [...c.ship_to].filter(Boolean).length,
     };
   }
   worlds() {
@@ -411,6 +426,9 @@ export class Game {
               ? MEGAS[i].cost
               : null;
     if (kind === 5) return [[R.frame, this.e.ask(5, i)]];
+    if (kind === 11) return [R.frame, R.fuel, R.chip].map((r, n) => [r, this.e.ask(11, i, n)]);
+    if (kind === 12) return [R.frame, R.fuel, R.daylight].map((r, n) => [r, this.e.ask(12, i, n)]);
+    if (kind === 16) return [[R.fuel, this.e.ask(16)]];
     if (kind === 10)
       return [
         [R.alloy, this.e.ask(10, 0, 0)],
@@ -1185,6 +1203,22 @@ export class Game {
       }
     }
     this.stages = st;
+    if (c.news > this.arrivals && !c.rule[9])
+      for (const i of STARS.keys())
+        if (c.star[i] === 2) {
+          ui.toast(`Your ship has reached ${STARS[i].name}. Somebody has a question.`, 'good', 'new');
+          this.sound.play('good');
+        }
+    this.arrivals = c.news;
+    if (c.lit > this.lit) this.sound.play('big');
+    this.lit = c.lit;
+    SKIES.forEach((q, i) => {
+      if (m.seen.includes('sky' + i) || !skyDone(c.star, i)) return;
+      m.seen.push('sky' + i);
+      ui.banner(q.name, 'Every star of it, lit. ' + q.note, 'era');
+      m.journal.unshift([c.time, `We finished ${q.name}.`]);
+      this.sound.play('big');
+    });
     const f = sum(c.feature);
     if (f !== this.featured) {
       this.featured = f;
@@ -1210,10 +1244,9 @@ export class Game {
     }
     const g = GOALS[m.goal];
     if (g && this.goalDone(g.need)) {
-      m.goal++;
+      while (GOALS[m.goal] && this.goalDone(GOALS[m.goal].need)) m.goal++;
       this.sound.play('good');
       ui.refresh();
-      while (GOALS[m.goal] && this.goalDone(GOALS[m.goal].need)) m.goal++;
     }
     LOGS.forEach(([, trig]: any, i: number) => {
       if (m.logs.includes(i)) return;
@@ -1231,7 +1264,11 @@ export class Game {
                   ? MEGAS.filter((q: any, j: number) => c.mega_stage[j] >= q.stages).length >= v
                   : k === 'run'
                     ? c.runs >= v
-                    : false;
+                    : k === 'sky'
+                      ? skyDone(c.star, v)
+                      : k === 'star' || k === 'berths' || k === 'strength' || k === 'lit'
+                        ? this.aloft(k) >= v
+                        : false;
       if (ok) {
         m.logs.push(i);
         m.unread++;
@@ -1278,7 +1315,13 @@ export class Game {
                   ? this.worlds() >= n
                   : k === 'runs'
                     ? c.runs >= n
-                    : false;
+                    : this.aloft(k) >= n;
+  }
+  /** Counts of things overhead, by the names goals and logs use for them. */
+  aloft(k: string) {
+    const c = this.e.colony;
+    if (k === 'star') return c.star.reduce((far, s, i) => (s >= 3 ? i : far), 0);
+    return k === 'berths' ? berths(c) : k === 'strength' ? c.strength : k === 'lit' ? c.lit : k === 'skies' ? c.skies : 0;
   }
   goalShare([k, id, n]: [string, string, number]) {
     const c = this.e.colony,
@@ -1287,8 +1330,11 @@ export class Game {
     if (k === 'pop') return n > 1000 ? this.log / Math.log10(n) : val(this.robots()) / n;
     if (k === 'tech') {
       const q = this.cost(1, (T as any)[id]);
-      return Math.min(...q.map(([r, a]) => share(this.e.at('stock', r), a)));
+      const t = TECHS[(T as any)[id]],
+        paid = Math.min(...q.map(([r, a]) => share(this.e.at('stock', r), a)));
+      return t.gate ? Math.min(paid, val(this.e.ask(13, (T as any)[id])) / t.gate[1]) : paid;
     }
+    if (['berths', 'strength', 'lit', 'skies', 'star'].includes(k)) return this.aloft(k) / n;
     if (k === 'built') {
       const b = (B as any)[id];
       if (c.queued[b]) {
@@ -1335,6 +1381,12 @@ const TIPS: Record<string, string> = {
   mega: 'Megastructures are open.',
   teleport: 'Open the map to step between claimed sites.',
   colonies: 'Build Mission Control and found colonies on other worlds.',
+  stations: 'Orbit is open. Give a station the neighbour it likes and it works harder.',
+  farside: 'Three more berths, round the back.',
+  stars: 'The star chart is open. Send a ship somewhere near.',
+  'fleet:2': 'Two voyages at once now.',
+  'fleet:3': 'Three voyages at once now.',
+  'fleet:4': 'Four voyages at once now.',
   singularity: 'There is a new choice at the end of the dock.',
   'era:3': 'Keep zooming out. You can see the planet now.',
   'era:5': 'Keep zooming out. You can see the other worlds now.',

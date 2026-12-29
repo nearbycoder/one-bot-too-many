@@ -85,6 +85,11 @@ const I: Record<string, string> = {
     'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20c0-4 3-6 6-6s6 2 6 6M14 14.5c4-1.5 8 1 8 5.5',
   journal: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11M9 8h6',
   again: 'M7 8c-3 0-5 2-5 4s2 4 5 4c5 0 5-8 10-8 3 0 5 2 5 4s-2 4-5 4c-5 0-5-8-10-8z',
+  orbit:
+    'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2.5M12 19.500V22M2 12h2.500M19.500 12H22M5 5l1.700 1.700M17.300 17.300 19 19M5 19l1.700-1.700M17.300 6.700 19 5',
+  stars:
+    'M4 17 10 9l5 5 5-9M4 17h.01M10 9h.01M15 14h.01M20 5h.01M4 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM10 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM15 16a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM20 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  swap: 'M4 8h14l-4-4M20 16H6l4 4',
   gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2',
   x: 'M5 5l14 14M19 5 5 19',
   pin: 'M12 21s7-6.5 7-12a7 7 0 1 0-14 0c0 5.5 7 12 7 12zM12 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
@@ -159,6 +164,8 @@ const FAMILY: Record<string, string> = {
   void: 'ring',
   realloy: 'ingot',
   data: 'star',
+  fuel: 'can',
+  daylight: 'can',
 };
 export function gem(id: string, color: string, size = 14) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

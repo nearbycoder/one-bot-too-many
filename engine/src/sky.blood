@@ -1,0 +1,280 @@
+/// Above the ground. Stations are a ring where neighbours matter; the star
+/// chart is a graph that grows one voyage and one decision at a time.
+namespace otm
+
+pub const BERTHS: u64 = 12
+pub const SHIPS: u64 = 4
+const STATION_STEP: f64 = 3.2
+const LIT_NEAR: f64 = 25.0
+const LIT_FAR: f64 = 1.3
+const LIKED: f64 = 0.4
+const DISLIKED: f64 = 0.3
+
+@inline priv fn module(t: u64, i: u64) -> f64 { MODULE[(t - 1) * MODULE_STRIDE + i] }
+@inline priv fn lift(mut c: Colony, s: f64, v: f64, n: f64) { if s >= 0.0 { c.stat[s.to_u64()] = c.stat[s.to_u64()].mul(power(v, n)) } }
+
+/// Berths open with the Sky Ladder, and the last three on the far side.
+priv fn berths_open(c: Colony) -> f64 {
+    if !has(c, F_STATIONS) { return 0.0 }
+    let n = 3.0 + c.mega_stage[MEGA_LADDER] + (if has(c, F_FARSIDE) { 3.0 } else { 0.0 })
+    if n > 12.0 { 12.0 } else { n }
+}
+/// 1 is content. Each neighbour may add or take away.
+pub fn berth_fit(c: Colony, i: u64) -> f64 {
+    let n = c.berths.to_u64()
+    if i >= n || c.berth[i] < 1.0 { return 0.0 }
+    let k = c.berth[i].to_u64()
+    let fit: f64 = 1.0
+    for side in [(i + n - 1) % n, (i + 1) % n] {
+        if c.berth[side] == module(k, 0) { fit += LIKED }
+        if c.berth[side] == module(k, 1) { fit -= DISLIKED }
+    }
+    fit
+}
+
+/// Everything overhead that multiplies something down here.
+pub fn sky_stats(mut c: Colony) {
+    c.lit = 0.0
+    c.skies = 0.0
+    c.ships = 0.0
+    if has(c, F_STARS) {
+        c.star[0] = 3.0
+        c.ships = 1.0 + (if has(c, F_FLEET_2) { 1.0 } else { 0.0 }) + (if has(c, F_FLEET_3) { 1.0 } else { 0.0 }) + (if has(c, F_FLEET_4) { 1.0 } else { 0.0 })
+        let done: [f64; 8] = [0.0; 8]
+        for i in 0..STAR_N {
+            if c.star[i] < 3.0 { continue }
+            done[STAR[i * STAR_STRIDE].to_u64()] += 1.0
+            if i == 0 { continue }
+            c.lit += 1.0
+            let k = c.star_kind[i].to_u64() * SUN_STRIDE
+            let m = c.star_meet[i].to_u64() * MEET_STRIDE + (if c.star[i] >= 4.0 { 4 } else { 0 })
+            for g in 0..2u64 {
+                lift(mut c, SUN[k + g * 2], SUN[k + g * 2 + 1], 1.0)
+                lift(mut c, MEET[m + g * 2], MEET[m + g * 2 + 1], 1.0)
+            }
+        }
+        for s in 0..SKY_N {
+            if done[s] < 8.0 { continue }
+            c.skies += 1.0
+            for g in 0..2u64 { lift(mut c, SKY[s * SKY_STRIDE + g * 2], SKY[s * SKY_STRIDE + g * 2 + 1], 1.0) }
+        }
+    }
+    c.berths = berths_open(c)
+    c.strength = 0.0
+    let crew = c.stat[S_STATION].f() * (1.0 + 0.5 * c.built[B_TENDER] / (c.built[B_TENDER] + 10.0))
+    for i in 0..c.berths.to_u64() {
+        if c.berth[i] < 1.0 { continue }
+        let p = c.berth_lv[i] * berth_fit(c, i) * crew
+        c.strength += p
+        // Strength pays like interest on a flat rate, not a compound one: a
+        // tenfold station is worth a few times more, never thousands.
+        let pays = 4.0 * (1.0 + p / 4.0).log2()
+        let k = c.berth[i].to_u64()
+        for g in 0..2u64 { lift(mut c, module(k, 2 + g * 2), module(k, 3 + g * 2), pays) }
+    }
+}
+
+/// The next level of a station, or the first. k: 0 frames, 1 fuel, 2 processors.
+pub fn berth_cost(c: Colony, i: u64, k: u64) -> Num {
+    let n = if i < BERTHS { c.berth_lv[i] } else { 0.0 }
+    // Fitting out the first few is cheap; a ring of twelve is not.
+    let have: f64 = 0.0
+    for b in 0..BERTHS { if c.berth[b] > 0.0 { have += 1.0 } }
+    let first = if n < 1.0 { power(1.7, have) } else { ONE }
+    power(STATION_STEP, n).mul(first).by(if k == 0 { 24.0 } else if k == 1 { 60.0 } else { 300.0 })
+}
+pub fn swap_cost(c: Colony) -> Num {
+    let n: f64 = 0.0
+    for b in 0..BERTHS { if c.berth_lv[b] > n { n = c.berth_lv[b] } }
+    power(STATION_STEP, n * 0.8).by(20.0)
+}
+priv fn pay3(mut c: Colony, a: Num, b: Num, d: Num, r: [u64; 3]) -> bool {
+    let n: [Num; 3] = [a, b, d]
+    for k in 0..3u64 { if !c.stock[r[k]].ge(n[k]) { return false } }
+    for k in 0..3u64 {
+        c.stock[r[k]] = c.stock[r[k]].less(n[k])
+        c.spend[r[k]] = c.spend[r[k]].add(n[k])
+    }
+    true
+}
+const STATION_RES: [u64; 3] = [R_FRAME, R_FUEL, R_CHIP]
+const VOYAGE_RES: [u64; 3] = [R_FRAME, R_FUEL, R_DAYLIGHT]
+
+/// Put a station in an empty berth, or turn one into another kind. It keeps
+/// its level, for the price of moving it.
+pub fn fit_berth(mut c: Colony, i: u64, kind: u64) -> bool {
+    if i >= c.berths.to_u64() || kind < 1 || kind > MODULE_N || c.berth[i] == kind.to_f64() { return false }
+    if c.berth[i] > 0.0 {
+        if !c.stock[R_FUEL].ge(swap_cost(c)) { return false }
+        c.stock[R_FUEL] = c.stock[R_FUEL].less(swap_cost(c))
+    } else {
+        if !pay3(mut c, berth_cost(c, i, 0), berth_cost(c, i, 1), berth_cost(c, i, 2), STATION_RES) { return false }
+        c.berth_lv[i] = 1.0
+    }
+    c.berth[i] = kind.to_f64()
+    restat(mut c)
+    true
+}
+pub fn raise_berth(mut c: Colony, i: u64) -> bool {
+    if i >= c.berths.to_u64() || c.berth[i] < 1.0 { return false }
+    if !pay3(mut c, berth_cost(c, i, 0), berth_cost(c, i, 1), berth_cost(c, i, 2), STATION_RES) { return false }
+    c.berth_lv[i] += 1.0
+    restat(mut c)
+    true
+}
+pub fn swap_berths(mut c: Colony, a: u64, b: u64) -> bool {
+    let n = c.berths.to_u64()
+    if a >= n || b >= n || a == b || c.berth[a] + c.berth[b] < 1.0 { return false }
+    if !c.stock[R_FUEL].ge(swap_cost(c)) { return false }
+    c.stock[R_FUEL] = c.stock[R_FUEL].less(swap_cost(c))
+    let k = c.berth[a]
+    let l = c.berth_lv[a]
+    c.berth[a] = c.berth[b]
+    c.berth_lv[a] = c.berth_lv[b]
+    c.berth[b] = k
+    c.berth_lv[b] = l
+    restat(mut c)
+    true
+}
+/// The Directive fits what is missing and raises what is cheapest. It does not
+/// rearrange: that is worth doing yourself.
+pub fn man_stations(mut c: Colony) -> f64 {
+    let n = c.berths.to_u64()
+    let low: f64 = 1e30
+    let pick = BERTHS
+    for i in 0..n {
+        if c.berth[i] < 1.0 {
+            let best: u64 = 1
+            let few: f64 = 1e9
+            for k in 1..=MODULE_N {
+                let have: f64 = 0.0
+                for b in 0..n { if c.berth[b] == k.to_f64() { have += 1.0 } }
+                if have < few {
+                    few = have
+                    best = k
+                }
+            }
+            return if fit_berth(mut c, i, best) { 1.0 } else { 0.0 }
+        }
+        if c.berth_lv[i] < low {
+            low = c.berth_lv[i]
+            pick = i
+        }
+    }
+    if pick < BERTHS && raise_berth(mut c, pick) { 1.0 } else { 0.0 }
+}
+
+/// What burns there and who is waiting, dealt from the seed.
+pub fn hang_stars(mut c: Colony) {
+    let turn = hash1(c.seed + 4001).to_u64() % MEET_N
+    for i in 0..STAR_N {
+        c.star_kind[i] = (hash2(i.to_i32(), 77, c.seed).to_u64() % SUN_N).to_f64()
+        // Each meeting is dealt twice before any is dealt three times.
+        c.star_meet[i] = if i == STAR_N - 1 { MEET_N.to_f64() } else { ((i * 7 + turn) % MEET_N).to_f64() }
+    }
+}
+/// Dark, and one jump from somewhere lit.
+pub fn star_near(c: Colony, i: u64) -> bool {
+    if i >= STAR_N || !has(c, F_STARS) || c.star[i] > 0.0 { return false }
+    for k in 0..LANE_N {
+        let a = LANE[k * LANE_STRIDE].to_u64()
+        let b = LANE[k * LANE_STRIDE + 1].to_u64()
+        if (a == i && c.star[b] >= 3.0) || (b == i && c.star[a] >= 3.0) { return true }
+    }
+    false
+}
+/// k: 0 frames, 1 fuel, 2 daylight.
+/// Each star makes the next one dearer: steeply while the chart is new, then
+/// gently, because by then the colony itself is growing slowly.
+pub fn voyage_cost(c: Colony, i: u64, k: u64) -> Num {
+    if i >= STAR_N { return ZERO }
+    let near = if c.lit < LIT_NEAR { c.lit } else { LIT_NEAR }
+    power(1.2, STAR[i * STAR_STRIDE + 1] - 1.0).mul(power(2.0, near)).mul(power(LIT_FAR, c.lit - near)).by(if k == 0 { 40000.0 } else if k == 1 { 150000.0 } else { 40.0 })
+}
+pub fn voyage_time(c: Colony, i: u64) -> f64 {
+    if i >= STAR_N { return 0.0 }
+    (360.0 + 90.0 * STAR[i * STAR_STRIDE + 1]) / c.stat[S_VOYAGE].f()
+}
+pub fn set_sail(mut c: Colony, i: u64) -> bool {
+    if !star_near(c, i) { return false }
+    let slot = SHIPS
+    for s in 0..c.ships.to_u64() { if c.ship_to[s] < 1.0 { slot = s } }
+    if slot == SHIPS || !pay3(mut c, voyage_cost(c, i, 0), voyage_cost(c, i, 1), voyage_cost(c, i, 2), VOYAGE_RES) { return false }
+    c.ship_to[slot] = i.to_f64()
+    c.ship_left[slot] = voyage_time(c, i)
+    c.ship_all[slot] = c.ship_left[slot]
+    c.star[i] = 1.0
+    true
+}
+pub fn sail(mut c: Colony, dt: f64) {
+    for s in 0..SHIPS {
+        if c.ship_to[s] < 1.0 { continue }
+        c.ship_left[s] -= dt
+        if c.ship_left[s] > 0.0 { continue }
+        c.star[c.ship_to[s].to_u64()] = 2.0
+        c.ship_to[s] = 0.0
+        c.ship_left[s] = 0.0
+        c.news += 1.0
+    }
+}
+pub fn answer(mut c: Colony, i: u64, which: u32) -> bool {
+    if i >= STAR_N || c.star[i] != 2.0 { return false }
+    c.star[i] = if which > 0 { 4.0 } else { 3.0 }
+    restat(mut c)
+    true
+}
+/// The Directive takes the first answer and the cheapest crossing.
+pub fn man_ships(mut c: Colony) -> f64 {
+    let did: f64 = 0.0
+    for i in 0..STAR_N { if c.star[i] == 2.0 && answer(mut c, i, 0) { did += 1.0 } }
+    let low = STAR_N
+    for i in 0..STAR_N {
+        if !star_near(c, i) { continue }
+        if low == STAR_N || STAR[i * STAR_STRIDE + 1] < STAR[low * STAR_STRIDE + 1] { low = i }
+    }
+    if low < STAR_N && set_sail(mut c, low) { did += 1.0 }
+    did
+}
+
+priv fn sky_test_colony() -> Colony {
+    let c = zero_colony()
+    begin_colony(mut c, 9)
+    for i in 0..TECH_N { c.rank[i] = 1.0 }
+    c.mega_stage[MEGA_LADDER] = 6.0
+    restat(mut c)
+    for r in 0..RES_N { c.stock[r] = power(10.0, 90.0) }
+    c
+}
+test "neighbours decide what a station is worth" {
+    let c = sky_test_colony()
+    assert c.berths == 12.0
+    assert fit_berth(mut c, 0, 1) && c.strength > 0.0
+    let alone = berth_fit(c, 0)
+    assert fit_berth(mut c, 1, MODULE[0].to_u64())
+    assert berth_fit(c, 0) == alone + 0.4
+    assert fit_berth(mut c, 11, MODULE[1].to_u64())
+    assert berth_fit(c, 0) < alone + 0.4
+    // The far end of the ring is next door to the start.
+    assert swap_berths(mut c, 11, 6)
+    assert berth_fit(c, 0) == alone + 0.4
+    assert !swap_berths(mut c, 3, 3) && !fit_berth(mut c, 12, 1) && !raise_berth(mut c, 5)
+}
+test "every star can be reached, and only from a lit one" {
+    let c = sky_test_colony()
+    let left = STAR_N
+    assert !set_sail(mut c, STAR_N - 1)
+    for _ in 0..400u64 {
+        let _ = man_ships(mut c)
+        sail(mut c, 5000.0)
+    }
+    let dark: u64 = 0
+    for i in 0..STAR_N { if c.star[i] < 3.0 { dark += 1 } }
+    assert dark == 0 && left > 0
+    assert c.lit == (STAR_N - 1).to_f64() && c.skies == SKY_N.to_f64()
+}
+test "an answer is final" {
+    let c = sky_test_colony()
+    assert set_sail(mut c, 1) && !set_sail(mut c, 1) && !answer(mut c, 1, 0)
+    sail(mut c, 9000.0)
+    assert c.star[1] == 2.0 && answer(mut c, 1, 1) && !answer(mut c, 1, 0) && c.star[1] == 4.0
+}

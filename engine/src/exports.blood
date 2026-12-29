@@ -42,6 +42,7 @@ pub fn x_wake(mut c: Colony, t: Town, mut l: Land, mut n: Nav, mut s: Swarm, mut
     begin_swarm(mut s, c.seed)
     begin_scatter(mut k)
     survey_sites(mut c, l)
+    hang_stars(mut c)
     restat(mut c)
     for _ in 0..28u64 { survey_step(mut n, t, l, mut c) }
     chart(t, mut l, true)
@@ -111,17 +112,22 @@ pub fn x_fits(t: Town, l: Land, kind: u32, gx: u32, gz: u32, flip: bool) -> bool
 @export("obm_collapse") pub fn x_collapse(mut c: Colony, seed: u32) -> bool { collapse(mut c, seed) }
 /// Copy a computed number out. kind: 0 building cost, 1 tech cost, 2 robot
 /// cost, 3 mega cost, 4 mega goal, 5 world cost, 6 world cap, 7 echoes,
-/// 8 robots affordable, 9 haul per trip.
+/// 8 robots affordable, 9 haul per trip, 10 outpost cost, 11 station cost,
+/// 12 voyage cost, 13 progress to a discovery's condition, 14 voyage seconds,
+/// 15 how well a station sits, 16 cost to move one.
 @export("obm_ask")
 pub fn x_ask(c: Colony, kind: u32, i: u32, k: u32, mut out: Num) {
     let a = i.to_u64()
     let b = k.to_u64()
     out = if kind == 0 { building_cost(c, a, b) } else if kind == 1 { tech_cost(c, a, b) } else if kind == 2 { robot_cost(c, b).1 }
         else if kind == 3 { mega_cost(c, a, b) } else if kind == 4 { mega_goal(c, a) } else if kind == 5 { world_cost(c, a) }
-        else if kind == 6 { world_cap(c, a) } else if kind == 7 { echo_yield(c) } else if kind == 8 { affordable(c) } else if kind == 9 { haulage(c, a) } else { claim_cost(c, b).1 }
+        else if kind == 6 { world_cap(c, a) } else if kind == 7 { echo_yield(c) } else if kind == 8 { affordable(c) } else if kind == 9 { haulage(c, a) }
+        else if kind == 11 { berth_cost(c, a, b) } else if kind == 12 { voyage_cost(c, a, b) } else if kind == 13 { big(gate_now(c, a)) }
+        else if kind == 14 { big(voyage_time(c, a)) } else if kind == 15 { big(berth_fit(c, a)) } else if kind == 16 { swap_cost(c) }
+        else { claim_cost(c, b).1 }
 }
 @export("obm_open") pub fn x_open(c: Colony, kind: u32, i: u32) -> bool {
-    if kind == 0 { can_build(c, i.to_u64()) } else if kind == 1 { tech_open(c, i.to_u64()) } else { role_open(c, i.to_u64()) }
+    if kind == 0 { can_build(c, i.to_u64()) } else if kind == 1 { tech_open(c, i.to_u64()) } else if kind == 3 { star_near(c, i.to_u64()) } else { role_open(c, i.to_u64()) }
 }
 @export("obm_trip") pub fn x_trip(c: Colony, r: u32) -> f64 { round_trip(c, r.to_u64()) }
 
@@ -133,3 +139,9 @@ pub fn x_ask(c: Colony, kind: u32, i: u32, k: u32, mut out: Num) {
 @export("obm_claim") pub fn x_claim(mut c: Colony, l: Land, i: u32) -> bool { claim(mut c, l, i.to_u64()) }
 @export("obm_suggest") pub fn x_suggest(t: Town, l: Land, kind: u32) -> u32 { suggest(t, l, kind.to_u64()) }
 @export("obm_restat") pub fn x_restat(mut c: Colony) { restat(mut c) }
+
+@export("obm_berth") pub fn x_berth(mut c: Colony, i: u32, kind: u32) -> bool { fit_berth(mut c, i.to_u64(), kind.to_u64()) }
+@export("obm_raise_berth") pub fn x_raise_berth(mut c: Colony, i: u32) -> bool { raise_berth(mut c, i.to_u64()) }
+@export("obm_swap") pub fn x_swap(mut c: Colony, a: u32, b: u32) -> bool { swap_berths(mut c, a.to_u64(), b.to_u64()) }
+@export("obm_voyage") pub fn x_voyage(mut c: Colony, i: u32) -> bool { set_sail(mut c, i.to_u64()) }
+@export("obm_answer") pub fn x_answer(mut c: Colony, i: u32, which: u32) -> bool { answer(mut c, i.to_u64(), which) }

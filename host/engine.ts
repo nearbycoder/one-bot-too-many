@@ -208,6 +208,23 @@ export class Engine {
   world(i: number) {
     return !!this.x.obm_world(this.p.colony, i);
   }
+  /** Fit a kind of station into a berth, or refit the one that is there. */
+  berth(i: number, kind: number) {
+    return !!this.x.obm_berth(this.p.colony, i, kind);
+  }
+  raiseBerth(i: number) {
+    return !!this.x.obm_raise_berth(this.p.colony, i);
+  }
+  swapBerths(a: number, b: number) {
+    return !!this.x.obm_swap(this.p.colony, a, b);
+  }
+  voyage(star: number) {
+    return !!this.x.obm_voyage(this.p.colony, star);
+  }
+  /** 0 is the first answer, 1 the second. There is no taking it back. */
+  answer(star: number, which: number) {
+    return !!this.x.obm_answer(this.p.colony, star, which);
+  }
   perk(i: number) {
     return !!this.x.obm_perk(this.p.colony, i);
   }

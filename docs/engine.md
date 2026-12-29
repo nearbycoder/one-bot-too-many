@@ -10,6 +10,7 @@
 | `nav.blood`    | One flow field per destination, shared by everyone going there          |
 | `colony.blood` | The economy: jobs, power, transport, machines, research, replication    |
 | `will.blood`   | Directives, events, trade, colonies, the Singularity                    |
+| `sky.blood`    | Stations and their neighbours; the star chart, voyages and answers      |
 | `swarm.blood`  | Every simulated robot: errands, walking, flying, wear on the ground     |
 | `hero.blood`   | The player's body: running, climbing, sliding, grappling, flight        |
 | `view.blood`   | Culling, level of detail and the instance buffer                        |
@@ -25,6 +26,16 @@
 **Above the simulation limit** (40,000 by default, 131,072 at most) further robots exist only in the formula. The visible crowd keeps the same mix of jobs as the whole.
 
 Machines, power, storage and research always use the formula, so a long step gives nearly the same answer as many short ones. That is what makes offline progress safe: eight hours away are at most 6,000 large steps of the same function.
+
+## Above the ground
+
+**Stations** sit in up to twelve berths on a closed ring. Each kind likes one other kind and cannot stand another. A station's worth is its level times its contentment, and it pays `4 × log2(1 + worth / 4)` steps of its bonus. The logarithm matters: station levels are bought with the frames that stations help to make, and a straight line there ran away to 10^73 robots in the first test.
+
+**Stars** are a graph. A voyage goes to a dark star next to a lit one. On arrival the ship waits until someone picks one of two answers, for good. Costs double with each star up to the twenty-fifth and rise by 30 percent after that, because by then the colony itself grows more slowly.
+
+**Gates.** Some discoveries wait for a deed as well as a price: ring strength, colonies, stars lit, constellations. They keep both eras from being skipped by one lucky multiplier. `benchmarks/pacing.mjs` plays whole runs, prints how long every era lasts, and reports the longest wait in each for something the player has not seen before.
+
+`game/sky.ts` repeats the seating rules so that the Orbit panel can show what a swap is worth before you pay for it. `tests/engine.mjs sky` holds the two to the same answers.
 
 ## The crowd
 

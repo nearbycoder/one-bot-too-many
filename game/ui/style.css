@@ -1866,3 +1866,200 @@ kbd {
 .load a {
   color: var(--hot);
 }
+
+/* Orbit: the ring of stations */
+.ring {
+  position: relative;
+  width: min(100%, 400px);
+  aspect-ratio: 1;
+  margin: 4px auto 12px;
+}
+.ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-linecap: round;
+}
+.ring .world {
+  fill: #6d4a33;
+  stroke: #a0795a;
+  stroke-width: 1.5;
+}
+.ring .track {
+  stroke: var(--line);
+  stroke-width: 5;
+}
+.ring .seam {
+  stroke: var(--line);
+  stroke-width: 2;
+  stroke-dasharray: 1 5;
+}
+.ring .fond {
+  stroke: var(--good);
+  stroke-width: 4;
+}
+.ring .cross {
+  stroke: var(--bad);
+  stroke-width: 3;
+  stroke-dasharray: 2 6;
+}
+.ring .hub {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  pointer-events: none;
+}
+.ring .hub b {
+  display: block;
+  font: 800 26px/1 var(--big);
+}
+.ring .hub small {
+  color: var(--cream);
+}
+.berth {
+  position: absolute;
+  width: 46px;
+  height: 46px;
+  transform: translate(-50%, -50%);
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font: 800 17px/1 var(--big);
+  background: var(--lift);
+  color: var(--cream);
+  border: 2px solid var(--line);
+  padding: 0;
+}
+.berth.full {
+  background: var(--c);
+  color: var(--ink);
+  border-color: transparent;
+}
+.berth.free {
+  border: 2px dashed var(--dim);
+}
+.berth.shut {
+  opacity: 0.45;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.berth.sad::after,
+.berth.glad::after {
+  content: '';
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  background: var(--good);
+}
+.berth.sad::after {
+  background: var(--bad);
+  border-radius: 3px;
+}
+.berth[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 3px var(--ink),
+    0 0 0 6px var(--cream);
+}
+.berth b {
+  font-size: 13px;
+  background: var(--ink);
+  padding: 4px 5px;
+  border-radius: 6px;
+}
+i.dot {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  background: var(--c);
+  flex: none;
+}
+.star i.dot {
+  border-radius: 50%;
+}
+.kinds {
+  display: grid;
+  gap: 8px;
+}
+.kind,
+.choice {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--lift);
+  color: var(--cream);
+  border: 2px solid transparent;
+}
+.kind:hover,
+.choice:hover {
+  border-color: var(--hot);
+}
+.kind > span,
+.choice > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.kind .tastes {
+  gap: 5px;
+}
+.kind > b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kind em {
+  margin-left: auto;
+  font-style: normal;
+  color: var(--good);
+}
+.tastes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  color: var(--dim);
+  font-size: 0.92em;
+}
+.tastes i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--good);
+}
+.tastes i.not {
+  margin-left: 8px;
+  border-radius: 3px;
+  background: var(--bad);
+}
+/* Stars: the chart */
+canvas.chart {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.meet {
+  outline: 2px solid var(--good);
+}
+.meet small {
+  color: var(--good);
+}
+.choice {
+  margin-top: 8px;
+  background: rgba(143, 209, 106, 0.13);
+}

@@ -155,6 +155,31 @@ const jobs = {
     await p.waitForTimeout(1500);
     await save(p, 'worlds', 1200, 900);
   },
+  async ring(p) {
+    await load(p, 5);
+    await p.evaluate(() => {
+      document.documentElement.classList.add('bare');
+      world.cam.want = 1500;
+      world.cam.space = world.cam.spaceWant = 0.42;
+      world.cam.yaw = 2.2;
+      world.cam.pitch = 0.42;
+    });
+    await p.waitForTimeout(1500);
+    await save(p, 'ring', 1200, 900);
+  },
+  async chart(p) {
+    await load(p, 6);
+    await p.evaluate(() => {
+      game.meta.seen.push('sky0');
+      game.ui.open('stars');
+      world.cam.want = 1500;
+      world.cam.space = world.cam.spaceWant = 3.1;
+      world.cam.pitch = 0.9;
+    });
+    await p.addStyleTag({ content: '.banners,.toasts,.left,.right,.bottom,.dock{display:none!important}' });
+    await p.waitForTimeout(1500);
+    await save(p, 'chart', 1200, 900, 86);
+  },
   async designer(p) {
     await load(p, 4);
     await view(p, [10, 3.2, 27], [-1, 2.2, 13], 16, 0.95, false);

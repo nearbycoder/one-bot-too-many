@@ -4,6 +4,7 @@ import * as X from '../content/tech.mjs';
 import * as Y from '../content/story.mjs';
 import * as Z from '../content/parts.mjs';
 import * as W from '../content/awards.mjs';
+import * as S from '../content/sky.mjs';
 export type Bag = Record<string, number>;
 export interface Resource {
   id: string;
@@ -49,6 +50,7 @@ export interface Tech {
   gives: Bag;
   unlocks: string[];
   req: string[];
+  gate: [string, number] | null;
 }
 export interface Mega {
   id: string;
@@ -105,3 +107,23 @@ export const PARTS = Z.PARTS as unknown as { slot: string; list: { name: string;
   STAT_NAMES = Z.STAT_NAMES as Record<string, string>,
   STAMPS = Z.STAMPS as { name: string; list: string[] }[];
 export const AWARDS = W.AWARDS as { id: string; name: string; note: string; test: (f: any) => boolean }[];
+export interface Meeting {
+  id: string;
+  name: string;
+  text: string;
+  choices: { label: string; gives: Bag }[];
+}
+export const MODULES = S.MODULES as unknown as {
+    id: string;
+    name: string;
+    color: string;
+    gives: Bag;
+    likes: string;
+    hates: string;
+    note: string;
+  }[],
+  SUNS = S.STAR_KINDS as unknown as { id: string; name: string; color: string; gives: Bag }[],
+  SKIES = S.SKIES as unknown as { id: string; name: string; note: string; gives: Bag }[],
+  STARS = S.STARS as { x: number; y: number; sky: number; name: string; depth: number }[],
+  LANES = S.LANES as [number, number][],
+  MEETINGS = [...S.MEETINGS, S.LAST_MEETING] as unknown as Meeting[];

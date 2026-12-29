@@ -4,6 +4,7 @@ import { openDevice, Renderer, type Look, type OrbitLook, type Quality } from '.
 import { FORM, K } from '../host/abi.ts';
 import { clamp, ease, hex, pack8, type V3 } from '../host/math.ts';
 import { ROLES, BUILDINGS, MEGAS } from '../content/economy.mjs';
+import { LANES, MODULES, STARS, SUNS } from './content.ts';
 import { Camera } from './camera.ts';
 
 export const root = () => new URL(document.documentElement.dataset.root ?? './', location.href).href;
@@ -135,9 +136,25 @@ export class World {
           [
             c.world_pop[i * 2] > 0 ? log10([c.world_pop[i * 2], c.world_pop[i * 2 + 1]]) + 0.1 : 0,
             (c.world_seed[i] % 97) / 97,
-          ] as [number, number],
+            i >= c.berths ? -1 : c.berth[i] ? parseInt(MODULES[c.berth[i] - 1].color.slice(1), 16) : 0,
+            c.berth_lv[i],
+          ] as [number, number, number, number],
       ),
+      ...this.chart(),
       fade: this.fade,
+    };
+  }
+  private chart(): Pick<OrbitLook, 'stars' | 'lanes'> {
+    const c = this.e.colony,
+      lit = (i: number) => c.star[i] >= 3,
+      x = (i: number) => 1.05 + STARS[i].x * 0.62,
+      y = (i: number) => 0.35 + STARS[i].y * 0.62;
+    if (!c.lit) return { stars: [], lanes: [] };
+    return {
+      stars: [...STARS.keys()]
+        .filter(lit)
+        .map((i) => [x(i), y(i), parseInt((i ? SUNS[c.star_kind[i]].color : '#ff7a1f').slice(1), 16)]),
+      lanes: LANES.filter(([a, b]) => lit(a) && lit(b)).map(([a, b]) => [x(a), y(a), x(b), y(b)]),
     };
   }
   private smokes(dt: number) {
