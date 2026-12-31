@@ -285,7 +285,11 @@ priv fn unload(mut s: Swarm, mut c: Colony, l: Land, i: u64) {
     let took = (c.time.to_f32() - s.span[i]).to_f64() - LOAD_TIME - DROP_TIME
     if took > 0.2 && took < 400.0 {
         let d = took * pace(c) * 0.5
-        c.trip[r] = if c.trip[r] < 1.0 { d } else { c.trip[r] + (d - c.trip[r]) * 0.02 }
+        // In a big crew a burst of short trips can hide the robots still out
+        // on longer walks. Average over at least one round of deliveries.
+        let workers = s.have[j].to_f64() * (if j == J_MINER { c.dig[r] } else { 1.0 })
+        let weight = if workers > 50.0 { 1.0 / workers } else { 0.02 }
+        c.trip[r] = if c.trip[r] < 1.0 { d } else { c.trip[r] + (d - c.trip[r]) * weight }
     }
     if c.phys == 0 { return }
     let each = c.crew[j].f() / hi(1.0, s.have[j].to_f32()).to_f64()

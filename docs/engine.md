@@ -21,7 +21,7 @@
 
 **Up to 3,000 robots** the economy runs on deliveries. A robot walks to a heap, loads, walks to the nearest store and puts the load in the inbox. If it cannot get there, you earn less.
 
-**Above 3,000** income is worked out as robots × load ÷ round trip. The round trip is not a guess: robots that are still being simulated time every walk, and the formula uses their average. `tests/physical.mjs` runs the same settlement both ways and requires them to agree within 12 percent. `tests/engine.mjs` checks the moment of crossing over.
+**Above 3,000** income is worked out as robots × load ÷ round trip. The visible robots time each walk. As more robots gather a resource, each delivery contributes less to its rolling average so a burst of short walks cannot outweigh the longer ones still in progress. `tests/physical.mjs` runs the same settlement both ways and requires them to agree within 12 percent. `tests/engine.mjs` checks the moment of crossing over.
 
 **Above the simulation limit** (40,000 by default, 131,072 at most) further robots exist only in the formula. The visible crowd keeps the same mix of jobs as the whole.
 

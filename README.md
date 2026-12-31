@@ -8,7 +8,7 @@ You are one small robot in a very large scrapyard. You can build another one. Th
 
 One Bot Too Many is a 3D incremental automation game. You walk around picking up scrap, build a robot, and it picks up scrap too. A few minutes later there are hundreds of them hauling ore between machines you placed. After that come cities, megastructures, a ring of space stations that argue about where they sit, a chart of dark stars to light, and numbers with silly names. You can walk through all of it, follow any robot home, or become it.
 
-The simulation is written in [Blood](https://blood-lang.org/) and runs as one 290 KB WebAssembly file. The models are built from code with [Bloodshot](https://github.com/anomalyco/bloodshot). The renderer is hand-written WebGPU: procedural materials, soft shadows, planar reflections, caustics, volumetric light and ACES tone mapping, with no texture files. [How it works](docs/engine.md#light-and-surfaces).
+The simulation is written in [Blood](https://blood-lang.org/) and runs as one 334 KB WebAssembly file. The models are built from code with [Bloodshot](https://github.com/anomalyco/bloodshot). The renderer is hand-written WebGPU: procedural materials, soft shadows, planar reflections, caustics, volumetric light and ACES tone mapping, with no texture files. [How it works](docs/engine.md#light-and-surfaces).
 
 ## What you need
 
@@ -44,6 +44,8 @@ npm run setup      # pinned Blood compiler and WASI SDK, into .tools/
 npm run engine     # engine/src and content/ to public/engine.wasm
 npm run setup -- --all && npm run assets   # Bloodshot models
 ```
+
+The engine uses [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and [WASI SDK 33](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-33). Setup checks both downloads by SHA-256. SDK 33 avoids the loop-vectorization bug Blood reports for Clang 23.1.6. Install Clang 16 or newer for native tests. The optional model build keeps Bloodshot’s own pinned Blood compiler.
 
 ## How it fits together
 

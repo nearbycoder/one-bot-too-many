@@ -2,7 +2,10 @@
 # The pinned compiler, run from the engine package.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-bin=${BLOOD_BIN:-"$root/.tools/bloodshot/.toolchain/blood-0.0.23-f3fc22cb0/bin/blood"}
+bin=${BLOOD_BIN:-"$root/.tools/blood-0.0.28/blood"}
 [[ -x "$bin" ]] || { echo "Run npm run setup first." >&2; exit 1; }
+export BLOOD_TOOLCHAIN=local
+version=$("$bin" -V)
+[[ "$version" == "blood 0.0.28" || "$version" == "blood 0.0.28 "* ]] || { echo "Expected Blood 0.0.28, got $version" >&2; exit 1; }
 cd "$root/engine"
 exec "$bin" "$@"
